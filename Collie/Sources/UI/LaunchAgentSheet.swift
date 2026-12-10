@@ -193,7 +193,9 @@ struct LaunchAgentSheet: View {
                             runtimeModeSection
                         }
                         initialPromptSection
-                        if !effectiveUseNativeSession {
+                        if effectiveUseNativeSession {
+                            nativeOptionsSection
+                        } else {
                             parametersSection
                             placementSection
                             commandPreviewSection
@@ -562,6 +564,114 @@ struct LaunchAgentSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(TETactileButtonStyle(pressedScale: 0.96, pressedOpacity: 0.9))
+    }
+
+    // MARK: - 04 Native Session Options
+
+    private var nativeOptionsSection: some View {
+        let modeGroup = AgentLaunchCatalog.modeChoices(for: selectedKind)
+        let skipOn = currentOptions.enabledToggleIDs.contains("skip-perms")
+        let hasCustom = currentOptions.modeChoiceID != "default" || skipOn
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                TESilkscreenLabel(text: "04 // SESSION OPTIONS")
+                Spacer()
+                if hasCustom {
+                    Button("RESET") {
+                        TEHaptics.soft()
+                        TEMotion.animate(TEMotion.micro, reduceMotion: reduceMotion) {
+                            var next = currentOptions
+                            next.modeChoiceID = "default"
+                            next.enabledToggleIDs.remove("skip-perms")
+                            optionsByKind[selectedKind] = next
+                        }
+                    }
+                    .font(TE.silkscreen(9.5, weight: .bold))
+                    .foregroundStyle(TE.orange)
+                }
+            }
+            .padding(.horizontal, 2)
+
+            TEModuleCard {
+                VStack(alignment: .leading, spacing: 0) {
+                    if let modeGroup {
+                        VStack(alignment: .leading, spacing: 8) {
+                            TESilkscreenLabel(text: modeGroup.title)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(modeGroup.choices) { choice in
+                                        let active = currentOptions.modeChoiceID == choice.id
+                                        let activeColor: Color = choice.isDangerous ? TE.red : TE.orange
+                                        Button {
+                                            TEHaptics.soft()
+                                            TEMotion.animate(TEMotion.micro, reduceMotion: reduceMotion) {
+                                                var next = currentOptions
+                                                next.modeChoiceID = choice.id
+                                                optionsByKind[selectedKind] = next
+                                            }
+                                        } label: {
+                                            HStack(spacing: 5) {
+                                                TELEDDot(color: active ? activeColor : TE.inkMuted.opacity(0.4), size: 5, glow: active)
+                                                Text(choice.label)
+                                                    .font(TE.silkscreen(9.5, weight: .bold))
+                                                    .foregroundStyle(active ? (choice.isDangerous ? TE.red : TE.ink) : TE.inkSecondary)
+                                            }
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 8)
+                                            .background(
+                                                active ? TE.keycap : TE.well.opacity(0.6),
+                                                in: RoundedRectangle(cornerRadius: TE.cornerKeycap, style: .continuous)
+                                            )
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: TE.cornerKeycap, style: .continuous)
+                                                    .strokeBorder(active ? activeColor.opacity(0.75) : TE.hairline, lineWidth: active ? 1 : 0.75)
+                                            )
+                                        }
+                                        .buttonStyle(TETactileButtonStyle(pressedScale: 0.96))
+                                    }
+                                }
+                            }
+                        }
+                        .padding(14)
+                        TEHairline().padding(.leading, 14)
+                    }
+
+                    Button {
+                        TEHaptics.soft()
+                        TEMotion.animate(TEMotion.micro, reduceMotion: reduceMotion) {
+                            var next = currentOptions
+                            if skipOn {
+                                next.enabledToggleIDs.remove("skip-perms")
+                            } else {
+                                next.enabledToggleIDs.insert("skip-perms")
+                            }
+                            optionsByKind[selectedKind] = next
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            TELEDDot(color: skipOn ? TE.red : TE.inkMuted.opacity(0.45), size: 6, glow: skipOn)
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                Text("SKIP PERMS")
+                                    .font(TE.silkscreen(9.5, weight: .bold))
+                                    .foregroundStyle(skipOn ? TE.red : TE.ink)
+                                Text("自动批准本会话所有工具权限（等效 --dangerously-skip-permissions）")
+                                    .font(.caption)
+                                    .foregroundStyle(TE.inkSecondary)
+                                    .lineLimit(2)
+                            }
+                            Spacer()
+                            togglePill(isOn: skipOn, activeColor: TE.red)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(TERowButtonStyle())
+                }
+                .clipShape(RoundedRectangle(cornerRadius: TE.cornerPanel, style: .continuous))
+            }
+        }
     }
 
     // MARK: - 04 Launch Parameters
@@ -1117,6 +1227,9 @@ struct LaunchAgentSheet: View {
         let trimmedPrompt = initialPromptText.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if effectiveUseNativeSession {
+            let selectedMode: String? = currentOptions.modeChoiceID == "default" ? nil : currentOptions.modeChoiceID
+            let selectedModel = currentOptions.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            let skipPerms = currentOptions.enabledToggleIDs.contains("skip-perms")
             launchProgressText = "正在创建原生 \(selectedKind.displayCode) 会话…"
             launchTask?.cancel()
             launchTask = Task {
@@ -1124,8 +1237,9 @@ struct LaunchAgentSheet: View {
                     let detail = try await connectionManager.createV2Session(
                         provider: selectedKind.rawValue,
                         cwd: trimmedDir,
-                        model: nil,
-                        mode: nil,
+                        model: selectedModel.isEmpty ? nil : selectedModel,
+                        mode: selectedMode,
+                        skipPermissions: skipPerms,
                         initialPrompt: trimmedPrompt.isEmpty ? nil : trimmedPrompt,
                         on: machine
                     )

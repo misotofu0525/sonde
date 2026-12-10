@@ -486,7 +486,8 @@ final class SondeEdgeClient: @unchecked Sendable {
         provider: String,
         cwd: String,
         model: String? = nil,
-        mode: String? = nil
+        mode: String? = nil,
+        skipPermissions: Bool = false
     ) async throws -> EdgeSessionDetail {
         var payload: [String: Any] = [
             "type": "v2_create_session",
@@ -495,6 +496,7 @@ final class SondeEdgeClient: @unchecked Sendable {
         ]
         if let model, !model.isEmpty { payload["model"] = model }
         if let mode, !mode.isEmpty { payload["mode"] = mode }
+        if skipPermissions { payload["skip_permissions"] = true }
 
         let raw = try await sendRPCAndWait(payload: payload, timeoutSeconds: 25)
         struct Envelope: Decodable {

@@ -410,3 +410,130 @@ doneCancel:
 		t.Fatalf("expected 2 replayed events from session/load, got %d", len(res2.Events))
 	}
 }
+
+func TestACPAdapterSkipPermissionsCreateAndLiveToggle(t *testing.T) {
+	adapter := NewCustomACPAdapter(envsnap.FromMap(map[string]string{
+		"SONDE_MOCK_ACP": "1",
+	}), os.Args[0], "-test.run=^TestHelperMockACP$")
+	defer adapter.Shutdown()
+
+	ctx := context.Background()
+	mgr := session.NewManager()
+	mgr.Register(adapter)
+
+	// 1. Creating a session with SkipPermissions=true sets summary + virtual ConfigOption
+	//    and auto-approves session/request_permission without emitting approval_requested.
+	detail, err := mgr.CreateSession(ctx, session.CreateSessionRequest{
+		Provider:        session.ProviderAgy,
+		Cwd:             "/work/collie",
+		Mode:            "auto",
+		SkipPermissions: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !detail.SkipPermissions {
+		t.Fatalf("expected detail.SkipPermissions=true, got false")
+	}
+	var foundSkipOpt bool
+	for _, opt := range detail.ConfigOptions {
+		if opt.ID == session.ConfigIDSkipPermissions && opt.CurrentValue == "on" {
+			foundSkipOpt = true
+		}
+	}
+	if !foundSkipOpt {
+		t.Fatalf("expected skip_permissions=on in ConfigOptions, got %+v", detail.ConfigOptions)
+	}
+
+	subID, evCh, _, err := mgr.Subscribe(ctx, detail.ID, "/work/collie", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Unsubscribe(detail.ID, subID)
+
+	if err := mgr.SendPrompt(ctx, detail.ID, "/work/collie", session.PromptRequest{Text: "edit hello"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotAutoResolved, gotReply, gotCompleted bool
+	deadline := time.After(5 * time.Second)
+	for !gotCompleted {
+		select {
+		case ev := <-evCh:
+			switch ev.Type {
+			case session.EventApprovalRequested:
+				t.Fatalf("expected no approval_requested when skip_permissions=true")
+			case session.EventApprovalResolved:
+				var res session.ApprovalResolvedPayload
+				_ = json.Unmarshal(ev.Payload, &res)
+				if res.Outcome == "auto_approved" && res.SelectedOptionID == "allow" {
+					gotAutoResolved = true
+				}
+			case session.EventAssistantDelta:
+				var chunk session.TextChunkPayload
+				_ = json.Unmarshal(ev.Payload, &chunk)
+				if chunk.Delta == "approved=allow" {
+					gotReply = true
+				}
+			case session.EventTurnCompleted:
+				gotCompleted = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for auto-approved turn completion")
+		}
+	}
+	if !gotAutoResolved || !gotReply {
+		t.Fatalf("expected auto_approved + reply: gotAutoResolved=%v gotReply=%v", gotAutoResolved, gotReply)
+	}
+
+	// 2. Toggle skip_permissions OFF -> next turn must block on approval_requested.
+	optsOff, err := mgr.SetConfig(ctx, detail.ID, "/work/collie", session.ConfigIDSkipPermissions, "off")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawOff bool
+	for _, opt := range optsOff {
+		if opt.ID == session.ConfigIDSkipPermissions && opt.CurrentValue == "off" {
+			sawOff = true
+		}
+	}
+	if !sawOff {
+		t.Fatalf("expected skip_permissions=off after SetConfig, got %+v", optsOff)
+	}
+
+	if err := mgr.SendPrompt(ctx, detail.ID, "/work/collie", session.PromptRequest{Text: "edit again"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Wait for approval_requested, then toggle skip_permissions ON mid-turn and verify
+	//    the already-pending approval is drained automatically and turn completes.
+	gotRequested := false
+	gotDrained := false
+	gotDone2 := false
+	deadline2 := time.After(5 * time.Second)
+	for !gotDone2 {
+		select {
+		case ev := <-evCh:
+			switch ev.Type {
+			case session.EventApprovalRequested:
+				gotRequested = true
+				if _, err := mgr.SetConfig(ctx, detail.ID, "/work/collie", session.ConfigIDSkipPermissions, "on"); err != nil {
+					t.Fatalf("SetConfig(skip_permissions=on) failed: %v", err)
+				}
+			case session.EventApprovalResolved:
+				var res session.ApprovalResolvedPayload
+				_ = json.Unmarshal(ev.Payload, &res)
+				if res.Outcome == "auto_approved" && res.SelectedOptionID == "allow" {
+					gotDrained = true
+				}
+			case session.EventTurnCompleted:
+				gotDone2 = true
+			}
+		case <-deadline2:
+			t.Fatalf("timed out waiting for mid-turn skip_permissions drain (gotRequested=%v gotDrained=%v)", gotRequested, gotDrained)
+		}
+	}
+	if !gotRequested || !gotDrained {
+		t.Fatalf("expected requested then auto-drained: gotRequested=%v gotDrained=%v", gotRequested, gotDrained)
+	}
+}

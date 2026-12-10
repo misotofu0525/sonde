@@ -125,10 +125,11 @@ func (ws *wsSession) handleV2CreateSession(msg wsClientMsg) {
 		cwd = ws.server.resolvePath(cwd)
 	}
 	detail, err := mgr.CreateSession(ws.ctx, session.CreateSessionRequest{
-		Provider: session.ProviderID(strings.TrimSpace(msg.Provider)),
-		Cwd:      cwd,
-		Model:    strings.TrimSpace(msg.Model),
-		Mode:     strings.TrimSpace(msg.Mode),
+		Provider:        session.ProviderID(strings.TrimSpace(msg.Provider)),
+		Cwd:             cwd,
+		Model:           strings.TrimSpace(msg.Model),
+		Mode:            strings.TrimSpace(msg.Mode),
+		SkipPermissions: msg.SkipPermissions,
 	})
 	if err != nil {
 		ws.replyRPC(msg.ReqID, nil, err)

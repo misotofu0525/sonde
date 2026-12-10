@@ -214,6 +214,10 @@ func (os *openSession) applyStateTransitionLocked(et EventType, payload any, ts 
 			os.detail.Mode = *meta.Mode
 			changed = true
 		}
+		if meta.SkipPermissions != nil && *meta.SkipPermissions != os.detail.SkipPermissions {
+			os.detail.SkipPermissions = *meta.SkipPermissions
+			changed = true
+		}
 		if len(meta.ConfigOptions) > 0 {
 			os.detail.ConfigOptions = meta.ConfigOptions
 			for _, opt := range meta.ConfigOptions {
@@ -225,6 +229,10 @@ func (os *openSession) applyStateTransitionLocked(et EventType, payload any, ts 
 				case "mode":
 					if opt.CurrentValue != "" {
 						os.detail.Mode = opt.CurrentValue
+					}
+				case ConfigCategoryPermissions:
+					if opt.ID == ConfigIDSkipPermissions {
+						os.detail.SkipPermissions = opt.CurrentValue == "on" || opt.CurrentValue == "true"
 					}
 				}
 			}

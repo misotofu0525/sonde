@@ -829,6 +829,7 @@ final class SSHConnectionManager {
         cwd: String,
         model: String? = nil,
         mode: String? = nil,
+        skipPermissions: Bool = false,
         initialPrompt: String? = nil,
         on machine: MachineProfile
     ) async throws -> EdgeSessionDetail {
@@ -843,7 +844,13 @@ final class SSHConnectionManager {
         guard edge.supportsSessionsV2 else {
             throw SondeEdgeError.rpcFailed("主机 sonded 尚未升级到 v2（不支持原生会话）")
         }
-        let detail = try await edge.createV2Session(provider: provider, cwd: cwd, model: model, mode: mode)
+        let detail = try await edge.createV2Session(
+            provider: provider,
+            cwd: cwd,
+            model: model,
+            mode: mode,
+            skipPermissions: skipPermissions
+        )
         upsertV2Session(detail.summary, for: machine.id)
         if let prompt = initialPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty {
             try await edge.sendV2Prompt(sessionId: detail.summary.id, cwd: detail.summary.cwd ?? cwd, text: prompt)

@@ -108,11 +108,18 @@ struct EdgeConfigChoice: Codable, Hashable, Identifiable, Sendable {
 }
 
 struct EdgeConfigOption: Codable, Hashable, Identifiable, Sendable {
+    static let skipPermissionsID = "skip_permissions"
+
     let id: String
     let name: String
     let category: String?
     let currentValue: String
     let options: [EdgeConfigChoice]
+
+    var isTruthyValue: Bool {
+        let lower = currentValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower == "on" || lower == "true" || lower == "1" || lower == "yes"
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, name, category
@@ -295,6 +302,7 @@ struct EdgeSessionSummary: Codable, Hashable, Identifiable, Sendable {
     let active: Bool
     let model: String?
     let mode: String?
+    let skipPermissions: Bool
     let pendingApprovals: [EdgeApprovalRequest]
     let usage: EdgeSessionUsage?
     let updatedAt: Date
@@ -304,6 +312,7 @@ struct EdgeSessionSummary: Codable, Hashable, Identifiable, Sendable {
         case id, provider
         case nativeId = "native_id"
         case cwd, title, status, active, model, mode
+        case skipPermissions = "skip_permissions"
         case pendingApprovals = "pending_approvals"
         case usage
         case updatedAt = "updated_at"
@@ -320,6 +329,7 @@ struct EdgeSessionSummary: Codable, Hashable, Identifiable, Sendable {
         active: Bool = false,
         model: String? = nil,
         mode: String? = nil,
+        skipPermissions: Bool = false,
         pendingApprovals: [EdgeApprovalRequest] = [],
         usage: EdgeSessionUsage? = nil,
         updatedAt: Date = Date(),
@@ -334,6 +344,7 @@ struct EdgeSessionSummary: Codable, Hashable, Identifiable, Sendable {
         self.active = active
         self.model = model
         self.mode = mode
+        self.skipPermissions = skipPermissions
         self.pendingApprovals = pendingApprovals
         self.usage = usage
         self.updatedAt = updatedAt
@@ -352,6 +363,7 @@ struct EdgeSessionSummary: Codable, Hashable, Identifiable, Sendable {
         active = try c.decodeIfPresent(Bool.self, forKey: .active) ?? (decodedStatus != .idle)
         model = try c.decodeIfPresent(String.self, forKey: .model)
         mode = try c.decodeIfPresent(String.self, forKey: .mode)
+        skipPermissions = try c.decodeIfPresent(Bool.self, forKey: .skipPermissions) ?? false
         pendingApprovals = try c.decodeIfPresent([EdgeApprovalRequest].self, forKey: .pendingApprovals) ?? []
         usage = try c.decodeIfPresent(EdgeSessionUsage.self, forKey: .usage)
         updatedAt = (try? c.decodeIfPresent(Date.self, forKey: .updatedAt)) ?? Date(timeIntervalSince1970: 0)
@@ -575,11 +587,13 @@ struct EdgeSessionMetaUpdate: Codable, Hashable, Sendable {
     let status: EdgeSessionStatus?
     let model: String?
     let mode: String?
+    let skipPermissions: Bool?
     let configOptions: [EdgeConfigOption]?
     let commands: [EdgeSlashCommand]?
 
     enum CodingKeys: String, CodingKey {
         case title, status, model, mode
+        case skipPermissions = "skip_permissions"
         case configOptions = "config_options"
         case commands
     }

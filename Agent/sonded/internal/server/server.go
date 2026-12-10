@@ -497,9 +497,10 @@ type wsClientMsg struct {
 	SessionID   string                     `json:"session_id,omitempty"`
 	SinceSeq    uint64                     `json:"since_seq,omitempty"`
 	Limit       int                        `json:"limit,omitempty"`
-	Model       string                     `json:"model,omitempty"`
-	Mode        string                     `json:"mode,omitempty"`
-	ApprovalID  string                     `json:"approval_id,omitempty"`
+	Model           string                     `json:"model,omitempty"`
+	Mode            string                     `json:"mode,omitempty"`
+	SkipPermissions bool                       `json:"skip_permissions,omitempty"`
+	ApprovalID      string                     `json:"approval_id,omitempty"`
 	OptionID    string                     `json:"option_id,omitempty"`
 	ConfigID    string                     `json:"config_id,omitempty"`
 	Value       string                     `json:"value,omitempty"`

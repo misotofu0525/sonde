@@ -26,6 +26,7 @@ struct StructuredSessionReducer: Sendable {
     private(set) var status: EdgeSessionStatus = .idle
     private(set) var model: String?
     private(set) var mode: String?
+    private(set) var skipPermissions: Bool = false
     private(set) var usage: EdgeSessionUsage?
     private(set) var configOptions: [EdgeConfigOption] = []
     private(set) var commands: [EdgeSlashCommand] = []
@@ -65,8 +66,14 @@ struct StructuredSessionReducer: Sendable {
         status = detail.summary.status
         if let m = detail.summary.model, !m.isEmpty { model = m }
         if let md = detail.summary.mode, !md.isEmpty { mode = md }
+        skipPermissions = detail.summary.skipPermissions
         if let u = detail.summary.usage { usage = u }
-        if !detail.configOptions.isEmpty { configOptions = detail.configOptions }
+        if !detail.configOptions.isEmpty {
+            configOptions = detail.configOptions
+            if let sp = detail.configOptions.first(where: { $0.id == EdgeConfigOption.skipPermissionsID }) {
+                skipPermissions = sp.isTruthyValue
+            }
+        }
         if !detail.commands.isEmpty { commands = detail.commands }
         if !detail.summary.pendingApprovals.isEmpty {
             for ap in detail.summary.pendingApprovals {
@@ -179,11 +186,13 @@ struct StructuredSessionReducer: Sendable {
             }
             if let m = meta.model, !m.isEmpty { model = m }
             if let md = meta.mode, !md.isEmpty { mode = md }
+            if let sp = meta.skipPermissions { skipPermissions = sp }
             if let opts = meta.configOptions, !opts.isEmpty {
                 configOptions = opts
                 for o in opts {
                     if o.category == "model", !o.currentValue.isEmpty { model = o.currentValue }
                     if o.category == "mode", !o.currentValue.isEmpty { mode = o.currentValue }
+                    if o.id == EdgeConfigOption.skipPermissionsID { skipPermissions = o.isTruthyValue }
                 }
             }
             if let cmds = meta.commands, !cmds.isEmpty {

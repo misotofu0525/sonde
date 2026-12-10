@@ -37,18 +37,21 @@ type ACPAdapter struct {
 	procMu sync.Mutex
 	proc   *acpProcess
 
-	stateMu      sync.Mutex
-	sinks        map[string]session.EventSink
-	segments     map[string]*segmentTracker
-	activeTurns  map[string]bool
-	pendingPerms map[string]pendingPermission
-	permSeq      atomic.Uint64
-	itemSeq      atomic.Uint64
+	stateMu        sync.Mutex
+	sinks          map[string]session.EventSink
+	segments       map[string]*segmentTracker
+	activeTurns    map[string]bool
+	pendingPerms   map[string]pendingPermission
+	skipPerms      map[string]bool
+	lastConfigOpts map[string][]session.ConfigOption
+	permSeq        atomic.Uint64
+	itemSeq        atomic.Uint64
 }
 
 type pendingPermission struct {
 	nativeID string
 	rpcID    json.RawMessage
+	options  []session.ApprovalOption
 }
 
 type segmentTracker struct {
@@ -99,13 +102,15 @@ func NewACPAdapter(env *envsnap.Snapshot, explicitBin string) *ACPAdapter {
 		}
 	}
 	return &ACPAdapter{
-		env:          env,
-		bin:          bin,
-		home:         home,
-		sinks:        make(map[string]session.EventSink),
-		segments:     make(map[string]*segmentTracker),
-		activeTurns:  make(map[string]bool),
-		pendingPerms: make(map[string]pendingPermission),
+		env:            env,
+		bin:            bin,
+		home:           home,
+		sinks:          make(map[string]session.EventSink),
+		segments:       make(map[string]*segmentTracker),
+		activeTurns:    make(map[string]bool),
+		pendingPerms:   make(map[string]pendingPermission),
+		skipPerms:      make(map[string]bool),
+		lastConfigOpts: make(map[string][]session.ConfigOption),
 	}
 }
 
@@ -478,11 +483,37 @@ func (a *ACPAdapter) handleServerRequest(proc *acpProcess, env rpcEnvelope) {
 	}
 
 	a.stateMu.Lock()
+	skip := a.skipPerms[params.SessionID]
+	sink := a.sinks[params.SessionID]
+	if skip {
+		if chosenID := chooseAutoApproveOption(opts); chosenID != "" {
+			a.stateMu.Unlock()
+			result := map[string]any{
+				"outcome": map[string]any{
+					"outcome":  "selected",
+					"optionId": chosenID,
+				},
+			}
+			if err := proc.respondResult(env.ID, result); err != nil {
+				log.Printf("[agy-acp] auto-approve respond failed for %s: %v", params.SessionID, err)
+				return
+			}
+			log.Printf("[agy-acp] auto-approved permission %s (%s) for session %s with option %q", approvalID, req.Title, params.SessionID, chosenID)
+			if sink != nil {
+				sink(session.EventApprovalResolved, session.ApprovalResolvedPayload{
+					ApprovalID:       approvalID,
+					SelectedOptionID: chosenID,
+					Outcome:          "auto_approved",
+				})
+			}
+			return
+		}
+	}
 	a.pendingPerms[approvalID] = pendingPermission{
 		nativeID: params.SessionID,
 		rpcID:    append(json.RawMessage(nil), env.ID...),
+		options:  opts,
 	}
-	sink := a.sinks[params.SessionID]
 	a.stateMu.Unlock()
 
 	if sink != nil {
@@ -666,8 +697,13 @@ func (a *ACPAdapter) handleSessionUpdate(rawParams json.RawMessage) {
 			ConfigOptions []acpConfigOption `json:"configOptions"`
 		}
 		if err := json.Unmarshal(wrapper.Update, &co); err == nil && len(co.ConfigOptions) > 0 {
+			base := convertConfigOptions(co.ConfigOptions)
+			a.stateMu.Lock()
+			a.lastConfigOpts[wrapper.SessionID] = append([]session.ConfigOption(nil), base...)
+			skip := a.skipPerms[wrapper.SessionID]
+			a.stateMu.Unlock()
 			sink(session.EventSessionMeta, session.SessionMetaPayload{
-				ConfigOptions: convertConfigOptions(co.ConfigOptions),
+				ConfigOptions: mergeSkipPermissionsOption(base, skip),
 			})
 		}
 	}
@@ -813,12 +849,15 @@ func (a *ACPAdapter) CreateSession(ctx context.Context, req session.CreateSessio
 		return session.SessionDetail{}, fmt.Errorf("decode session/new: %w", err)
 	}
 
+	baseOpts := convertConfigOptions(parsed.ConfigOptions)
 	a.stateMu.Lock()
 	a.sinks[parsed.SessionID] = sink
 	a.segments[parsed.SessionID] = &segmentTracker{}
+	a.skipPerms[parsed.SessionID] = req.SkipPermissions
+	a.lastConfigOpts[parsed.SessionID] = append([]session.ConfigOption(nil), baseOpts...)
 	a.stateMu.Unlock()
 
-	detail := a.buildDetail(parsed, cwd)
+	detail := a.buildDetail(parsed, cwd, req.SkipPermissions)
 
 	if req.Model != "" {
 		if opts, err := a.SetConfig(ctx, parsed.SessionID, "model", req.Model); err == nil && len(opts) > 0 {
@@ -874,7 +913,12 @@ func (a *ACPAdapter) OpenSession(ctx context.Context, nativeID string, cwd strin
 	if parsed.SessionID == "" {
 		parsed.SessionID = nativeID
 	}
-	return a.buildDetail(parsed, cwd), nil
+	baseOpts := convertConfigOptions(parsed.ConfigOptions)
+	a.stateMu.Lock()
+	a.lastConfigOpts[parsed.SessionID] = append([]session.ConfigOption(nil), baseOpts...)
+	skip := a.skipPerms[parsed.SessionID]
+	a.stateMu.Unlock()
+	return a.buildDetail(parsed, cwd, skip), nil
 }
 
 func (a *ACPAdapter) CloseSession(ctx context.Context, nativeID string) error {
@@ -882,6 +926,8 @@ func (a *ACPAdapter) CloseSession(ctx context.Context, nativeID string) error {
 	delete(a.sinks, nativeID)
 	delete(a.segments, nativeID)
 	delete(a.activeTurns, nativeID)
+	delete(a.skipPerms, nativeID)
+	delete(a.lastConfigOpts, nativeID)
 	for pid, p := range a.pendingPerms {
 		if p.nativeID == nativeID {
 			delete(a.pendingPerms, pid)
@@ -1046,6 +1092,57 @@ func (a *ACPAdapter) RespondApproval(_ context.Context, nativeID string, approva
 }
 
 func (a *ACPAdapter) SetConfig(ctx context.Context, nativeID string, configID string, value string) ([]session.ConfigOption, error) {
+	if configID == session.ConfigIDSkipPermissions {
+		enabled := isTruthyConfigValue(value)
+		type pendingToApprove struct {
+			id       string
+			perm     pendingPermission
+			chosenID string
+		}
+		var toApprove []pendingToApprove
+
+		a.stateMu.Lock()
+		a.skipPerms[nativeID] = enabled
+		base := append([]session.ConfigOption(nil), a.lastConfigOpts[nativeID]...)
+		sink := a.sinks[nativeID]
+		if enabled {
+			for pid, p := range a.pendingPerms {
+				if p.nativeID == nativeID {
+					if chosenID := chooseAutoApproveOption(p.options); chosenID != "" {
+						toApprove = append(toApprove, pendingToApprove{id: pid, perm: p, chosenID: chosenID})
+						delete(a.pendingPerms, pid)
+					}
+				}
+			}
+		}
+		a.stateMu.Unlock()
+
+		if enabled && len(toApprove) > 0 {
+			a.procMu.Lock()
+			proc := a.proc
+			a.procMu.Unlock()
+			if proc != nil {
+				for _, item := range toApprove {
+					result := map[string]any{
+						"outcome": map[string]any{
+							"outcome":  "selected",
+							"optionId": item.chosenID,
+						},
+					}
+					if err := proc.respondResult(item.perm.rpcID, result); err == nil && sink != nil {
+						sink(session.EventApprovalResolved, session.ApprovalResolvedPayload{
+							ApprovalID:       item.id,
+							SelectedOptionID: item.chosenID,
+							Outcome:          "auto_approved",
+						})
+					}
+				}
+			}
+		}
+
+		return mergeSkipPermissionsOption(base, enabled), nil
+	}
+
 	proc, err := a.ensureProcess(ctx)
 	if err != nil {
 		return nil, err
@@ -1066,12 +1163,17 @@ func (a *ACPAdapter) SetConfig(ctx context.Context, nativeID string, configID st
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return nil, err
 	}
-	return convertConfigOptions(resp.ConfigOptions), nil
+	base := convertConfigOptions(resp.ConfigOptions)
+	a.stateMu.Lock()
+	a.lastConfigOpts[nativeID] = append([]session.ConfigOption(nil), base...)
+	skip := a.skipPerms[nativeID]
+	a.stateMu.Unlock()
+	return mergeSkipPermissionsOption(base, skip), nil
 }
 
 // MARK: - Helpers
 
-func (a *ACPAdapter) buildDetail(parsed acpSessionResult, cwd string) session.SessionDetail {
+func (a *ACPAdapter) buildDetail(parsed acpSessionResult, cwd string, skipPerms bool) session.SessionDetail {
 	model := ""
 	if parsed.Models != nil {
 		model = parsed.Models.CurrentModelID
@@ -1080,7 +1182,7 @@ func (a *ACPAdapter) buildDetail(parsed acpSessionResult, cwd string) session.Se
 	if parsed.Modes != nil {
 		mode = parsed.Modes.CurrentModeID
 	}
-	opts := convertConfigOptions(parsed.ConfigOptions)
+	opts := mergeSkipPermissionsOption(convertConfigOptions(parsed.ConfigOptions), skipPerms)
 	for _, o := range opts {
 		if o.Category == "model" && model == "" {
 			model = o.CurrentValue
@@ -1091,18 +1193,82 @@ func (a *ACPAdapter) buildDetail(parsed acpSessionResult, cwd string) session.Se
 	}
 	return session.SessionDetail{
 		SessionSummary: session.SessionSummary{
-			ID:           session.FormatSessionID(session.ProviderAgy, parsed.SessionID),
-			Provider:     session.ProviderAgy,
-			NativeID:     parsed.SessionID,
-			Cwd:          cwd,
-			Status:       session.StatusIdle,
-			Model:        model,
-			Mode:         mode,
-			UpdatedAt:    time.Now().UTC(),
-			Capabilities: a.Capabilities(),
+			ID:              session.FormatSessionID(session.ProviderAgy, parsed.SessionID),
+			Provider:        session.ProviderAgy,
+			NativeID:        parsed.SessionID,
+			Cwd:             cwd,
+			Status:          session.StatusIdle,
+			Model:           model,
+			Mode:            mode,
+			SkipPermissions: skipPerms,
+			UpdatedAt:       time.Now().UTC(),
+			Capabilities:    a.Capabilities(),
 		},
 		ConfigOptions: opts,
 	}
+}
+
+func isTruthyConfigValue(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "on", "true", "1", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+func skipPermissionsConfigOption(enabled bool) session.ConfigOption {
+	cur := "off"
+	if enabled {
+		cur = "on"
+	}
+	return session.ConfigOption{
+		ID:           session.ConfigIDSkipPermissions,
+		Name:         "Skip Permissions",
+		Category:     session.ConfigCategoryPermissions,
+		CurrentValue: cur,
+		Options: []session.ConfigChoice{
+			{Value: "off", Name: "Prompt"},
+			{Value: "on", Name: "Auto-Approve All"},
+		},
+	}
+}
+
+func mergeSkipPermissionsOption(base []session.ConfigOption, enabled bool) []session.ConfigOption {
+	out := make([]session.ConfigOption, 0, len(base)+1)
+	for _, o := range base {
+		if o.ID == session.ConfigIDSkipPermissions {
+			continue
+		}
+		out = append(out, o)
+	}
+	out = append(out, skipPermissionsConfigOption(enabled))
+	return out
+}
+
+func chooseAutoApproveOption(opts []session.ApprovalOption) string {
+	for _, o := range opts {
+		if strings.EqualFold(o.Kind, "allow_once") && o.ID != "" {
+			return o.ID
+		}
+	}
+	for _, o := range opts {
+		if strings.EqualFold(o.Kind, "allow_always") && o.ID != "" {
+			return o.ID
+		}
+	}
+	for _, o := range opts {
+		if strings.HasPrefix(strings.ToLower(o.Kind), "allow") && o.ID != "" {
+			return o.ID
+		}
+	}
+	for _, o := range opts {
+		lower := strings.ToLower(o.ID)
+		if (strings.Contains(lower, "allow") || strings.Contains(lower, "approve")) && o.ID != "" {
+			return o.ID
+		}
+	}
+	return ""
 }
 
 func convertConfigOptions(in []acpConfigOption) []session.ConfigOption {

@@ -45,6 +45,11 @@ type ProviderInfo struct {
 	Capabilities ProviderCapabilities `json:"capabilities"`
 }
 
+const (
+	ConfigIDSkipPermissions   = "skip_permissions"
+	ConfigCategoryPermissions = "permissions"
+)
+
 type ConfigChoice struct {
 	Value string `json:"value"`
 	Name  string `json:"name"`
@@ -107,6 +112,7 @@ type SessionSummary struct {
 	Active           bool                 `json:"active"`
 	Model            string               `json:"model,omitempty"`
 	Mode             string               `json:"mode,omitempty"`
+	SkipPermissions  bool                 `json:"skip_permissions,omitempty"`
 	PendingApprovals []ApprovalRequest    `json:"pending_approvals,omitempty"`
 	Usage            *Usage               `json:"usage,omitempty"`
 	UpdatedAt        time.Time            `json:"updated_at"`
@@ -183,12 +189,13 @@ type ApprovalResolvedPayload struct {
 }
 
 type SessionMetaPayload struct {
-	Title         *string        `json:"title,omitempty"`
-	Status        *SessionStatus `json:"status,omitempty"`
-	Model         *string        `json:"model,omitempty"`
-	Mode          *string        `json:"mode,omitempty"`
-	ConfigOptions []ConfigOption `json:"config_options,omitempty"`
-	Commands      []SlashCommand `json:"commands,omitempty"`
+	Title           *string        `json:"title,omitempty"`
+	Status          *SessionStatus `json:"status,omitempty"`
+	Model           *string        `json:"model,omitempty"`
+	Mode            *string        `json:"mode,omitempty"`
+	SkipPermissions *bool          `json:"skip_permissions,omitempty"`
+	ConfigOptions   []ConfigOption `json:"config_options,omitempty"`
+	Commands        []SlashCommand `json:"commands,omitempty"`
 }
 
 type TurnCompletedPayload struct {
@@ -230,10 +237,11 @@ type ListOptions struct {
 }
 
 type CreateSessionRequest struct {
-	Provider ProviderID `json:"provider"`
-	Cwd      string     `json:"cwd"`
-	Model    string     `json:"model,omitempty"`
-	Mode     string     `json:"mode,omitempty"`
+	Provider        ProviderID `json:"provider"`
+	Cwd             string     `json:"cwd"`
+	Model           string     `json:"model,omitempty"`
+	Mode            string     `json:"mode,omitempty"`
+	SkipPermissions bool       `json:"skip_permissions,omitempty"`
 }
 
 type PromptRequest struct {

@@ -5288,4 +5288,66 @@ struct CollieTests {
         #expect(!finalBlocks.contains { if case .interactivePanel = $0 { return true }; return false })
         #expect(finalBlocks.contains { if case .metricPanel(_, let p) = $0 { return p.title == "CI Checks" }; return false })
     }
+
+    @Test("EdgeSessionSummary and StructuredSessionReducer track per-session skip_permissions across hydration and live config updates")
+    func edgeV2SkipPermissionsMetadataAndConfigSync() throws {
+        let decoder = EdgeWireJSON.makeDecoder()
+
+        // 1. Legacy summary without skip_permissions defaults safely to false.
+        let legacyJSON = #"{"id":"agy:s1","provider":"agy","native_id":"s1","status":"idle","updated_at":"2026-12-10T12:00:00Z"}"#
+        let legacy = try decoder.decode(EdgeSessionSummary.self, from: Data(legacyJSON.utf8))
+        #expect(legacy.skipPermissions == false)
+
+        // 2. Detail with skip_permissions=true and virtual config option hydrates reducer cleanly.
+        let detailJSON = """
+        {
+          "id": "agy:s2",
+          "provider": "agy",
+          "native_id": "s2",
+          "status": "idle",
+          "active": true,
+          "mode": "auto",
+          "skip_permissions": true,
+          "updated_at": "2026-12-10T12:00:00Z",
+          "config_options": [
+            {"id":"mode","name":"Mode","category":"mode","current_value":"auto","options":[{"value":"auto","name":"Auto"},{"value":"plan","name":"Plan"}]},
+            {"id":"skip_permissions","name":"Skip Permissions","category":"permissions","current_value":"on","options":[{"value":"off","name":"Prompt"},{"value":"on","name":"Auto-Approve All"}]}
+          ]
+        }
+        """
+        let detail = try decoder.decode(EdgeSessionDetail.self, from: Data(detailJSON.utf8))
+        #expect(detail.summary.skipPermissions == true)
+
+        var reducer = StructuredSessionReducer()
+        reducer.hydrate(detail: detail, events: [], snapshotSeq: 0, truncated: false)
+        #expect(reducer.skipPermissions == true)
+        #expect(reducer.mode == "auto")
+
+        // 3. Live config_options meta update toggles skipPermissions off and back on.
+        let offOpt = EdgeConfigOption(id: EdgeConfigOption.skipPermissionsID, name: "Skip Permissions", category: "permissions", currentValue: "off")
+        let appliedOff = reducer.apply(EdgeSessionEvent(
+            sessionId: "agy:s2",
+            seq: 1,
+            type: "session_meta",
+            payload: .sessionMeta(EdgeSessionMetaUpdate(
+                title: nil, status: nil, model: nil, mode: nil, skipPermissions: nil,
+                configOptions: [offOpt], commands: nil
+            ))
+        ))
+        #expect(appliedOff)
+        #expect(reducer.skipPermissions == false)
+
+        let onOpt = EdgeConfigOption(id: EdgeConfigOption.skipPermissionsID, name: "Skip Permissions", category: "permissions", currentValue: "on")
+        let appliedOn = reducer.apply(EdgeSessionEvent(
+            sessionId: "agy:s2",
+            seq: 2,
+            type: "session_meta",
+            payload: .sessionMeta(EdgeSessionMetaUpdate(
+                title: nil, status: nil, model: nil, mode: nil, skipPermissions: nil,
+                configOptions: [onOpt], commands: nil
+            ))
+        ))
+        #expect(appliedOn)
+        #expect(reducer.skipPermissions == true)
+    }
 }

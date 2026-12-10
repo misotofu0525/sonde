@@ -1107,13 +1107,14 @@ private struct TerminalSessionTopBar: View {
 
     private func teNativeBadge(_ session: EdgeSessionSummary) -> some View {
         let modeText = (controller.v2ModeLabel ?? session.mode)?.uppercased()
+        let skipPerms = controller.v2SkipPermissions || session.skipPermissions
         let ctxPct = controller.v2Usage?.contextUtilization.map { Int(($0 * 100).rounded()) }
         return Button {
             TEHaptics.soft()
             controller.cycleV2Mode()
         } label: {
             HStack(spacing: 5) {
-                TELEDDot(color: TE.orange, size: 5, glow: true)
+                TELEDDot(color: skipPerms ? TE.red : TE.orange, size: 5, glow: true)
                 Text(session.providerShortLabel)
                     .font(TE.silkscreen(9.5, weight: .bold))
                     .tracking(0.8)
@@ -1123,6 +1124,14 @@ private struct TerminalSessionTopBar: View {
                         .font(TE.silkscreen(8.5, weight: .bold))
                         .foregroundStyle(TE.orange)
                         .lineLimit(1)
+                }
+                if skipPerms {
+                    Text("SKIP")
+                        .font(TE.silkscreen(8, weight: .bold))
+                        .foregroundStyle(TE.red)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1.5)
+                        .background(TE.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
                 }
                 if let ctxPct, ctxPct > 0 {
                     Text("\(ctxPct)%")
@@ -1136,7 +1145,7 @@ private struct TerminalSessionTopBar: View {
             .background(TE.keycap, in: RoundedRectangle(cornerRadius: TE.cornerKeycap, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: TE.cornerKeycap, style: .continuous)
-                    .strokeBorder(TE.hairlineStrong, lineWidth: 0.75)
+                    .strokeBorder(skipPerms ? TE.red.opacity(0.55) : TE.hairlineStrong, lineWidth: 0.75)
             )
         }
         .buttonStyle(TETactileButtonStyle(pressedScale: 0.95))
@@ -1561,6 +1570,19 @@ private struct TerminalSessionOverlayView: View {
                     tint: TE.orange
                 ) {
                     controller.cycleV2Mode()
+                }
+            )
+        }
+        if target.isNativeV2 {
+            let skipOn = controller.v2SkipPermissions
+            items.append(
+                TEActionItem(
+                    title: skipOn ? "关闭免审批（SKIP PERMS）" : "开启免审批（SKIP PERMS）",
+                    systemImage: skipOn ? "checkmark.shield.fill" : "shield.slash",
+                    badge: skipOn ? "ON" : "OFF",
+                    tint: TE.red
+                ) {
+                    controller.toggleV2SkipPermissions()
                 }
             )
         }

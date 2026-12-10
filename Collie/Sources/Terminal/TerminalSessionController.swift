@@ -255,6 +255,7 @@ final class TerminalSessionController {
     private(set) var v2ConfigOptions: [EdgeConfigOption] = []
     private(set) var v2Commands: [EdgeSlashCommand] = []
     private(set) var v2ModeLabel: String?
+    private(set) var v2SkipPermissions: Bool = false
     var bannerMessage: String?
 
     static let readerLineWindowSteps = [320, 700, 1200, 2000]
@@ -358,6 +359,8 @@ final class TerminalSessionController {
         attachments = AttachmentQueue(key: target.cacheKey, drafts: caches.drafts) { url, filename, progress in
             try await connectionManager.uploadFile(url, filename: filename, to: box.machine, progress: progress)
         }
+        self.v2ModeLabel = target.edgeSession?.mode
+        self.v2SkipPermissions = target.edgeSession?.skipPermissions ?? false
         // Default to smooth native Reader view for Herdr agents/panes; plain shell uses Terminal directly.
         self.displayMode = target.supportsReaderMode ? .reader : .terminal
         // Memory tier is synchronous, so a revisited session has content on its very first frame.
@@ -784,6 +787,7 @@ final class TerminalSessionController {
         v2ConfigOptions = v2Reducer.configOptions
         v2Commands = v2Reducer.commands
         v2ModeLabel = v2Reducer.mode
+        v2SkipPermissions = v2Reducer.skipPermissions
         isAgentActivelyStreaming = v2Reducer.isWorking
         lastReaderRefresh = now
         lastPollCompletedAt = now
@@ -833,6 +837,7 @@ final class TerminalSessionController {
                 active: true,
                 model: v2Reducer.model ?? sess.model,
                 mode: v2Reducer.mode ?? sess.mode,
+                skipPermissions: v2Reducer.skipPermissions,
                 pendingApprovals: v2Reducer.pendingApprovals,
                 usage: v2Reducer.usage ?? sess.usage,
                 updatedAt: now,
@@ -862,12 +867,28 @@ final class TerminalSessionController {
                     if let modeOpt = updated.first(where: { $0.category == "mode" || $0.id == "mode" }) {
                         self.v2ModeLabel = modeOpt.currentValue
                     }
+                    if let spOpt = updated.first(where: { $0.id == EdgeConfigOption.skipPermissionsID }) {
+                        self.v2SkipPermissions = spOpt.isTruthyValue
+                    }
                 }
-                self.showTransientBanner("已切换 \(configId) → \(value)", duration: .seconds(2))
+                if configId == EdgeConfigOption.skipPermissionsID {
+                    let enabled = self.v2SkipPermissions || value == "on" || value == "true"
+                    self.showTransientBanner(
+                        enabled ? "已开启免审批（SKIP PERMS）" : "已关闭免审批（恢复权限确认）",
+                        duration: .seconds(2)
+                    )
+                } else {
+                    self.showTransientBanner("已切换 \(configId) → \(value)", duration: .seconds(2))
+                }
             } catch {
                 self.showTransientBanner("切换失败：\(SSHErrorFormatter.userMessage(for: error))", duration: .seconds(3))
             }
         }
+    }
+
+    func toggleV2SkipPermissions() {
+        let nextValue = v2SkipPermissions ? "off" : "on"
+        setV2Config(configId: EdgeConfigOption.skipPermissionsID, value: nextValue)
     }
 
     func cycleV2Mode() {
