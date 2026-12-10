@@ -1,0 +1,11 @@
+.DS_Store
+.build/
+Derived/
+DerivedData/
+xcuserdata/
+*.xcworkspace
+*.xcodeproj
+build/
+Tuist/.build/
+Agent/sonded/dist/
+scripts/signing.local.env
