@@ -5,7 +5,7 @@ enabledWorkflows:
   - device
 
 sessionDefaults:
-  workspacePath: ./Collie.xcworkspace
-  scheme: Collie
+  workspacePath: ./Sonde.xcworkspace
+  scheme: Sonde
   configuration: Debug
   simulatorName: iPhone 17 Pro

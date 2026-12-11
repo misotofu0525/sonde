@@ -81,7 +81,7 @@ func TestHelperMockACP(t *testing.T) {
 				"id":      env.ID,
 				"result": map[string]any{
 					"sessions": []map[string]any{
-						{"sessionId": "sid-collie", "cwd": "/work/collie", "title": "Collie Work", "updatedAt": "2026-12-09T10:00:00Z"},
+						{"sessionId": "sid-sonde", "cwd": "/work/sonde", "title": "Sonde Work", "updatedAt": "2026-12-09T10:00:00Z"},
 						{"sessionId": "sid-other", "cwd": "/work/other", "title": "Other Work", "updatedAt": "2026-12-09T11:00:00Z"},
 					},
 				},
@@ -298,11 +298,11 @@ func TestACPAdapterFullLifecycleApprovalDiffAndCancel(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. ListSessions with cwd filter
-	list, err := adapter.ListSessions(ctx, session.ListOptions{Cwd: "/work/collie"})
+	list, err := adapter.ListSessions(ctx, session.ListOptions{Cwd: "/work/sonde"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 1 || list[0].ID != "agy:sid-collie" {
+	if len(list) != 1 || list[0].ID != "agy:sid-sonde" {
 		t.Fatalf("cwd filtered list = %+v", list)
 	}
 
@@ -310,7 +310,7 @@ func TestACPAdapterFullLifecycleApprovalDiffAndCancel(t *testing.T) {
 	mgr := session.NewManager()
 	mgr.Register(adapter)
 
-	detail, err := mgr.CreateSession(ctx, session.CreateSessionRequest{Provider: session.ProviderAgy, Cwd: "/work/collie"})
+	detail, err := mgr.CreateSession(ctx, session.CreateSessionRequest{Provider: session.ProviderAgy, Cwd: "/work/sonde"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,14 +318,14 @@ func TestACPAdapterFullLifecycleApprovalDiffAndCancel(t *testing.T) {
 		t.Fatalf("unexpected detail: %+v", detail)
 	}
 
-	subID, evCh, _, err := mgr.Subscribe(ctx, detail.ID, "/work/collie", 0)
+	subID, evCh, _, err := mgr.Subscribe(ctx, detail.ID, "/work/sonde", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer mgr.Unsubscribe(detail.ID, subID)
 
 	// 3. Send prompt -> receive approval_requested with diff -> approve -> receive tool_call + delta + turn_completed
-	if err := mgr.SendPrompt(ctx, detail.ID, "/work/collie", session.PromptRequest{Text: "edit hello"}); err != nil {
+	if err := mgr.SendPrompt(ctx, detail.ID, "/work/sonde", session.PromptRequest{Text: "edit hello"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -375,7 +375,7 @@ func TestACPAdapterFullLifecycleApprovalDiffAndCancel(t *testing.T) {
 	}
 
 	// 4. Test CancelTurn
-	if err := mgr.SendPrompt(ctx, detail.ID, "/work/collie", session.PromptRequest{Text: "wait-cancel"}); err != nil {
+	if err := mgr.SendPrompt(ctx, detail.ID, "/work/sonde", session.PromptRequest{Text: "wait-cancel"}); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(30 * time.Millisecond)
@@ -401,11 +401,11 @@ func TestACPAdapterFullLifecycleApprovalDiffAndCancel(t *testing.T) {
 doneCancel:
 
 	// 5. Test OpenSession replay capture (session/load)
-	sub2, _, res2, err := mgr.Subscribe(ctx, "agy:sid-collie", "/work/collie", 0)
+	sub2, _, res2, err := mgr.Subscribe(ctx, "agy:sid-sonde", "/work/sonde", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	mgr.Unsubscribe("agy:sid-collie", sub2)
+	mgr.Unsubscribe("agy:sid-sonde", sub2)
 	if len(res2.Events) != 2 {
 		t.Fatalf("expected 2 replayed events from session/load, got %d", len(res2.Events))
 	}
@@ -425,7 +425,7 @@ func TestACPAdapterSkipPermissionsCreateAndLiveToggle(t *testing.T) {
 	//    and auto-approves session/request_permission without emitting approval_requested.
 	detail, err := mgr.CreateSession(ctx, session.CreateSessionRequest{
 		Provider:        session.ProviderAgy,
-		Cwd:             "/work/collie",
+		Cwd:             "/work/sonde",
 		Mode:            "auto",
 		SkipPermissions: true,
 	})
@@ -445,13 +445,13 @@ func TestACPAdapterSkipPermissionsCreateAndLiveToggle(t *testing.T) {
 		t.Fatalf("expected skip_permissions=on in ConfigOptions, got %+v", detail.ConfigOptions)
 	}
 
-	subID, evCh, _, err := mgr.Subscribe(ctx, detail.ID, "/work/collie", 0)
+	subID, evCh, _, err := mgr.Subscribe(ctx, detail.ID, "/work/sonde", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer mgr.Unsubscribe(detail.ID, subID)
 
-	if err := mgr.SendPrompt(ctx, detail.ID, "/work/collie", session.PromptRequest{Text: "edit hello"}); err != nil {
+	if err := mgr.SendPrompt(ctx, detail.ID, "/work/sonde", session.PromptRequest{Text: "edit hello"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -487,7 +487,7 @@ func TestACPAdapterSkipPermissionsCreateAndLiveToggle(t *testing.T) {
 	}
 
 	// 2. Toggle skip_permissions OFF -> next turn must block on approval_requested.
-	optsOff, err := mgr.SetConfig(ctx, detail.ID, "/work/collie", session.ConfigIDSkipPermissions, "off")
+	optsOff, err := mgr.SetConfig(ctx, detail.ID, "/work/sonde", session.ConfigIDSkipPermissions, "off")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,7 +501,7 @@ func TestACPAdapterSkipPermissionsCreateAndLiveToggle(t *testing.T) {
 		t.Fatalf("expected skip_permissions=off after SetConfig, got %+v", optsOff)
 	}
 
-	if err := mgr.SendPrompt(ctx, detail.ID, "/work/collie", session.PromptRequest{Text: "edit again"}); err != nil {
+	if err := mgr.SendPrompt(ctx, detail.ID, "/work/sonde", session.PromptRequest{Text: "edit again"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -517,7 +517,7 @@ func TestACPAdapterSkipPermissionsCreateAndLiveToggle(t *testing.T) {
 			switch ev.Type {
 			case session.EventApprovalRequested:
 				gotRequested = true
-				if _, err := mgr.SetConfig(ctx, detail.ID, "/work/collie", session.ConfigIDSkipPermissions, "on"); err != nil {
+				if _, err := mgr.SetConfig(ctx, detail.ID, "/work/sonde", session.ConfigIDSkipPermissions, "on"); err != nil {
 					t.Fatalf("SetConfig(skip_permissions=on) failed: %v", err)
 				}
 			case session.EventApprovalResolved:

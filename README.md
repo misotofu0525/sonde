@@ -6,7 +6,7 @@ No cloud relay. No SaaS account. Dressed in a Teenage Engineering (OP-1 / OP-XY)
 
 ## Architecture
 
-- **iOS App (`Collie/`)**: Native SwiftUI + UIKit (iOS 26+, Swift 6) client with native structured session Reader, live `SwiftTerm` PTY fallback, Happy Eyeballs multi-endpoint racing (LAN / WireGuard ahead of Tailscale), HTTP/2 file transfer, zoomable lightbox, and built-in `WebView` + `WebPage` loopback tunnel preview.
+- **iOS App (`Sonde/`)**: Native SwiftUI + UIKit (iOS 26+, Swift 6) client with native structured session Reader, live `SwiftTerm` PTY fallback, Happy Eyeballs multi-endpoint racing (LAN / WireGuard ahead of Tailscale), HTTP/2 file transfer, zoomable lightbox, and built-in `WebView` + `WebPage` loopback tunnel preview.
 - **Edge Agent (`Agent/sonded/`)**: Single ~6.6 MB static Go binary listening on `:7420` (TLS 1.3 self-signed + TOFU pinning, Ed25519 request signing verified against `~/.ssh/authorized_keys` or `~/.config/sonde/authorized_keys`). Runs structured CLI providers (`agy acp --stdio`, protocol v2) plus optional legacy `herdr.sock` bridging, HTTP/2 file transfer, TCP port tunneling, and native PTY.
 - **Zero-Daemon SSH Fallback**: Hosts without `sonded` remain reachable over direct SSH (`Citadel`).
 
@@ -91,12 +91,12 @@ Requirements: macOS with Xcode 26+, iOS 26 SDK, and [Tuist](https://tuist.io).
 # Generate Xcode workspace (Simulator builds work without a Team ID)
 tuist generate --no-open
 
-# Or pass your Apple Developer Team ID for physical device builds
-TUIST_DEVELOPMENT_TEAM=YOUR_TEAM_ID tuist generate --no-open
+# Or pass your Apple Developer Team ID (and optional custom Bundle ID) for physical device builds
+TUIST_DEVELOPMENT_TEAM=YOUR_TEAM_ID TUIST_BUNDLE_ID=com.yourname.sonde tuist generate --no-open
 
 # Run unit tests on iOS Simulator
-xcodebuild -workspace Collie.xcworkspace \
-  -scheme Collie \
+xcodebuild -workspace Sonde.xcworkspace \
+  -scheme Sonde \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
   -skipPackagePluginValidation \
   test

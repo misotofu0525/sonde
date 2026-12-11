@@ -277,7 +277,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	dir := strings.TrimSpace(r.URL.Query().Get("dir"))
 	if dir == "" {
-		dir = "/tmp/collie-uploads"
+		dir = "/tmp/sonde-uploads"
 	}
 	dir = s.resolvePath(dir)
 	name := filepath.Base(strings.TrimSpace(r.URL.Query().Get("name")))

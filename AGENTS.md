@@ -1,8 +1,8 @@
-# Sonde (formerly Collie)
+# Sonde
 
-Native iOS 26+ peer-to-peer mobile client for accessing coding agents (`herdr` today) and SSH terminals across all of the user's machines over Tailscale + SSH. Zero server-side daemon required. Dressed in a **Teenage Engineering (OP-1 / OP-XY) industrial hardware design system**.
+Native iOS 26+ peer-to-peer mobile client and Go Edge Agent (`sonded`) for accessing coding agents (`agy`, `claude`, `codex`, `herdr`) and remote terminals across macOS, Linux, and Windows/WSL over LAN, WireGuard, or Tailscale. Dressed in a **Teenage Engineering (OP-1 / OP-XY) industrial hardware design system**.
 
-> **Naming invariant (2026-11-26)**: User-facing display name and UI copy use **Sonde** (`SONDE` / `SONDE-01`). Do **not** rename `bundleId` (`com.misotofu.collie`), Keychain services (`com.misotofu.collie.*`), `UserDefaults` keys (`collie.*`), `Application Support/Collie`, `Caches/Collie`, or Xcode target/scheme (`Collie`) without an explicit migration plan—changing them breaks TestFlight upgrades and wipes persisted keys, machines, and drafts.
+> **Naming invariant**: User-facing display name, Xcode target/scheme (`Sonde`), default `bundleId` (`com.misotofu.sonde`, overridable via `TUIST_BUNDLE_ID`), Keychain services (`com.misotofu.sonde.*`), `UserDefaults` keys (`sonde.*`), and sandbox folders (`Application Support/Sonde`, `Caches/Sonde`) all use **Sonde**.
 
 ## Documentation routing (Read on demand)
 
@@ -10,18 +10,18 @@ Read only the documents relevant to your task before editing:
 
 | Task scope | Read first |
 | --- | --- |
-| Any UI, view, sheet, menu, composer, keyboard, animation, or Reader typography change | [docs/DESIGN.md](docs/DESIGN.md) and `Collie/Sources/Design/TEDesign.swift` |
+| Any UI, view, sheet, menu, composer, keyboard, animation, or Reader typography change | [docs/DESIGN.md](docs/DESIGN.md) and `Sonde/Sources/Design/TEDesign.swift` |
 | SSH, Herdr commands, dual-mode Reader/Terminal pipeline, SFTP media, port forwarding, Browser, or Models | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | Product goals, target machines / Tailscale quirks, milestone status, deferred scope | [docs/BRIEF.md](docs/BRIEF.md) |
 | Product strategy, open-source positioning, post-Herdr `sonded` v2 & automation/evidence direction | [docs/STRATEGY.md](docs/STRATEGY.md) |
 | `sonded` v2 `ProviderAdapter` protocol spec & Phase 0 CLI probe findings (`agy`/`codex`/`claude`/`tmux`) | [docs/SONDED_V2_SPEC.md](docs/SONDED_V2_SPEC.md) |
 | Toolchain/SDK quirks (Tuist `Shaders.metal`, Swift 6 `@preconcurrency`, iOS 26 WebKit), TestFlight release, device vs Simulator verification status | [docs/NOTES.md](docs/NOTES.md) |
-| Native `WebView` / `WebPage` or SwiftUI `@Observable` / performance patterns | `swiftui-expert-skill` (`references/webkit-integration.md` and general SwiftUI refs; **do not** apply `liquid-glass.md` to Collie's TE chrome) |
+| Native `WebView` / `WebPage` or SwiftUI `@Observable` / performance patterns | `swiftui-expert-skill` (`references/webkit-integration.md` and general SwiftUI refs; **do not** apply `liquid-glass.md` to Sonde's TE chrome) |
 
 ## Non-negotiable invariants
 
 ### Design & interaction
-- **Teenage Engineering industrial UI everywhere** (`TE.*` in `Collie/Sources/Design/TEDesign.swift`): anodized aluminum light (`#ECECE8`) / matte charcoal dark (`#111110`), `0.75pt` hairlines, silkscreen monospace labels, tactile keycaps, and OP-1 four-encoder signal colors (`TE.orange` `#FF4D00`, `TE.blue`, `TE.amber`, `TE.green`, `TE.red`).
+- **Teenage Engineering industrial UI everywhere** (`TE.*` in `Sonde/Sources/Design/TEDesign.swift`): anodized aluminum light (`#ECECE8`) / matte charcoal dark (`#111110`), `0.75pt` hairlines, silkscreen monospace labels, tactile keycaps, and OP-1 four-encoder signal colors (`TE.orange` `#FF4D00`, `TE.blue`, `TE.amber`, `TE.green`, `TE.red`).
 - **Do not regress to iOS 26 Liquid Glass chrome or native popovers**: keep `.toolbar(.hidden, for: .navigationBar)` + `TEInteractivePopEnabler` (preserves edge-swipe-back), use `TETopBar`, the 3-channel hardware bottom bar (`01 FEED` / `02 NODES` / `03 SETUP`), `TEFloatingMenuCard` (for top-bar `···` menus), `TEActionDrawerSheet`, and `TEPortForwardSheet` instead of `TabView`, native `Menu`, or `UIAlertController`.
 - **Keep native platform capabilities underneath**: iOS 26 SwiftUI `WebView` + `WebPage`, `NavigationStack`, `PhotosPicker`, `ShareLink`, `UIScrollView` zoomable lightbox, `SwiftTerm`, and UIKit `UITableView` (`UIHostingConfiguration`) + pinned subview dock with stateless keyboard sync.
 - **Zero-jitter session keyboard & composer**:
@@ -42,17 +42,19 @@ Read only the documents relevant to your task before editing:
 
 ## Module layout
 
-- `Collie/Sources/App` — `CollieApp`, `ContentView` (3-channel TE hardware bar, `NavigationStack` routing, `scenePhase` reconnect, `DEBUG` demo seeding).
-- `Collie/Sources/Design` — `TEDesign.swift` (tokens, haptics, hardware primitives, `TEInteractivePopEnabler`), `ReaderStyler.swift` (inline semantic styler + OLED code/diff highlighter), `TERowExpansion.swift` (the only row expand/collapse mechanism), `TEReaderModules.swift` (`TEReaderTableView` industrial tables, `TESubagentGroupView` multi-agent rack cards).
-- `Collie/Sources/Models` — `MachineProfile`, `MachineStore`, `HerdrModels` (protocol v22 snapshot decoding), `OutputDetectors` (ANSI scrubber, `LinkDetector` + Tailscale rewriting, `ImagePathDetector`), `ReaderFormatter` (TUI/Markdown table parser, subagent parser, `ReaderStreamReconciler`), `ClaudeTranscriptParser` (column-based Claude Code tool/diff/result parser), `SlashCommandCatalog` (per-CLI catalogs: `agy`, `claude`, `codex`, `grok`, `gemini`, `generic`).
-- `Collie/Sources/SSH` — `SSHConnectionManager` (connection pool, Herdr exec RPCs, SFTP, tunnel management, snapshot cache), `SSHKeyStore` (Keychain Ed25519 + password store, RFC 8709 wire export), `KnownHostsStore` (TOFU), `LocalPortForwarder` (NIO loopback ↔ DirectTCPIP bridge), `SFTPTransfer` (pipelined transfers).
-- `Collie/Sources/Terminal` — `TerminalSessionController` (dual-mode `READ` adaptive polling + `TERM` PTY lifecycle + staged image uploads), `TEChatContainerView` (pinned subview dock + full-screen `UITableView` with `UIHostingConfiguration`, `selfSizingInvalidation = .disabled`, O(1) overlay passthrough, and stateless keyboard/tracker sync), `TerminalSessionView` (Reader cells, OLED code blocks, `StreamingRevealText`, composer dock, slash tray, channel switcher, artifacts sheet), `SwiftTermRepresentable` (`CollieTerminalView` with throttled TUI wheel pan gestures).
-- `Collie/Sources/Cache` — `CollieCaches` (tiers), `SessionContentCache`, `ProtectedDiskStore`, `RemoteFileCache`, `DraftStore`, `TranscriptStitcher`. Read the storage-tier table in `docs/ARCHITECTURE.md` before caching anything new; never cache agent status or pending choices.
-- `Collie/Sources/Media` — `AttachmentQueue`/`AttachmentImport` (staging + upload), `ArtifactsSheet`, `FilePreview` (native + Quick Look viewers), `FileKind`, `ZoomableImageView`.
-- `Collie/Sources/Browser` — `InAppBrowserSheet` (iOS 26 `WebView` + `WebPage`, SSH tunnel for loopback URLs, Tailscale URL copy/Safari handoff, screenshot & JS console capture back to agent).
-- `Collie/Sources/UI` — `InboxView` (`01 FEED`), `MachinesView` (`02 NODES`, `MachineDetailView`, `MachineEditorSheet`), `SettingsView` (`03 SETUP`).
-- `Collie/Tests` — `CollieTests.swift` (Swift Testing unit tests for core invariants).
-- `scripts` — `ship-tf.sh`, `ExportOptions.plist` (TestFlight archive/export/upload).
+- `Sonde/Sources/App` — `SondeApp`, `ContentView` (3-channel TE hardware bar, `NavigationStack` routing, `scenePhase` reconnect, `DEBUG` demo seeding).
+- `Sonde/Sources/Design` — `TEDesign.swift` (tokens, haptics, hardware primitives, `TEInteractivePopEnabler`), `ReaderStyler.swift` (inline semantic styler + OLED code/diff highlighter), `TERowExpansion.swift` (the only row expand/collapse mechanism), `TEReaderModules.swift` (`TEReaderTableView` industrial tables, `TESubagentGroupView` multi-agent rack cards).
+- `Sonde/Sources/Models` — `MachineProfile`, `MachineStore`, `HerdrModels` (protocol v22 snapshot decoding), `EdgeSessionModels` (`sonded` v2 protocol), `StructuredSessionReducer`, `OutputDetectors` (ANSI scrubber, `LinkDetector` + Tailscale rewriting, `ImagePathDetector`), `ReaderFormatter` (TUI/Markdown table parser, subagent parser, `ReaderStreamReconciler`), `ClaudeTranscriptParser` (column-based Claude Code tool/diff/result parser), `SlashCommandCatalog` (per-CLI catalogs: `agy`, `claude`, `codex`, `grok`, `gemini`, `generic`).
+- `Sonde/Sources/Edge` — `SondeEdgeClient` (TLS 1.3 + Ed25519 + WebSocket v1/v2 + HTTP/2 file transfer), `SondeEdgeAuth`, `EdgeTCPTunnel`.
+- `Sonde/Sources/SSH` — `SSHConnectionManager` (connection pool, Edge + SSH fallback, Herdr exec RPCs, SFTP, tunnel management, snapshot cache), `SSHKeyStore` (Keychain Ed25519 + password store, RFC 8709 wire export), `KnownHostsStore` (TOFU), `LocalPortForwarder` (NIO loopback ↔ DirectTCPIP bridge), `SFTPTransfer` (pipelined transfers).
+- `Sonde/Sources/Terminal` — `TerminalSessionController` (native v2 + dual-mode `READ` adaptive polling + `TERM` PTY lifecycle + staged image uploads), `TEChatContainerView` (pinned subview dock + full-screen `UITableView` with `UIHostingConfiguration`, `selfSizingInvalidation = .disabled`, O(1) overlay passthrough, and stateless keyboard/tracker sync), `TerminalSessionView` (Reader cells, OLED code blocks, `StreamingRevealText`, composer dock, slash tray, channel switcher, artifacts sheet), `SwiftTermRepresentable` (`SondeTerminalView` with throttled TUI wheel pan gestures).
+- `Sonde/Sources/Cache` — `SondeCaches` (tiers), `SessionContentCache`, `ProtectedDiskStore`, `RemoteFileCache`, `DraftStore`, `TranscriptStitcher`. Read the storage-tier table in `docs/ARCHITECTURE.md` before caching anything new; never cache agent status or pending choices.
+- `Sonde/Sources/Media` — `AttachmentQueue`/`AttachmentImport` (staging + upload), `ArtifactsSheet`, `FilePreview` (native + Quick Look viewers), `FileKind`, `ZoomableImageView`.
+- `Sonde/Sources/Browser` — `InAppBrowserSheet` (iOS 26 `WebView` + `WebPage`, SSH/Edge tunnel for loopback URLs, Tailscale URL copy/Safari handoff, screenshot & JS console capture back to agent).
+- `Sonde/Sources/UI` — `SpaceDeckView` (`01 FEED`), `MachinesView` (`02 NODES`, `MachineDetailView`, `MachineEditorSheet`), `SettingsView` (`03 SETUP`), `LaunchAgentSheet`.
+- `Sonde/Tests` — `SondeTests.swift` (Swift Testing unit tests for core invariants).
+- `Agent/sonded` — Go Edge Agent (`sonded` v2: `agy` ACP adapter, optional `herdr.sock` bridge, HTTP/2 file transfer, PTY).
+- `scripts` — `install-sonded.sh`, `ship-tf.sh`, `ExportOptions.plist` (TestFlight archive/export/upload).
 
 ## Build, verify & release
 
@@ -63,7 +65,7 @@ Read only the documents relevant to your task before editing:
   ```
 - **Build & test** via XcodeBuildMCP (`.xcodebuildmcp/config.yaml`) or CLI:
   ```bash
-  xcodebuild -workspace Collie.xcworkspace -scheme Collie -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -skipPackagePluginValidation test
+  xcodebuild -workspace Sonde.xcworkspace -scheme Sonde -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -skipPackagePluginValidation test
   ```
 - **Simulator UI preview (`DEBUG` launch arguments)**:
   - `-seedDemo` — seeds sample nodes & Reader output without live SSH.

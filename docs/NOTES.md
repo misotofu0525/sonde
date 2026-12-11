@@ -1,6 +1,6 @@
 # Sonde Development Notes
 
-Chronological engineering log for toolchain/SDK findings, major architectural pivots, TestFlight release configuration, and real-device verification status. (Renamed from Collie to Sonde on 2026-11-26; internal target, bundle ID, and storage identifiers stay `Collie` / `com.misotofu.collie`.)
+Chronological engineering log for toolchain/SDK findings, major architectural pivots, TestFlight release configuration, and real-device verification status.
 
 - Current design spec: [docs/DESIGN.md](DESIGN.md)
 - Current architecture spec: [docs/ARCHITECTURE.md](ARCHITECTURE.md)
@@ -44,7 +44,7 @@ Major post-V1 changes landed between `10dd353` and `bb15ad7`:
   - `TUIST_DEVELOPMENT_TEAM` (Apple Developer Team ID)
   - `SONDE_ASC_APP_ID` (App Store Connect App ID)
   - `SONDE_TF_GROUP_ID` (TestFlight Internal Beta Group UUID)
-  - `SONDE_PROVISIONING_PROFILE` (optional distribution profile name; defaults to `Collie AppStore`)
+  - `SONDE_PROVISIONING_PROFILE` (optional distribution profile name; defaults to `Sonde AppStore`)
 - Manual signing template lives in `scripts/ExportOptions.plist` (avoids Xcode Apple ID session expiry during export; `scripts/ship-tf.sh` substitutes `YOUR_TEAM_ID` into a temporary plist at runtime).
 - Release flow: bump `CURRENT_PROJECT_VERSION` in `Project.swift` (currently `21`, marketing version `0.1.0`) and run `scripts/ship-tf.sh <N>`.
 
@@ -58,12 +58,12 @@ Major post-V1 changes landed between `10dd353` and `bb15ad7`:
 - **Known issues logged**:
   - `ReaderFormatter.swift` merges adjacent rows in divider-less `agy` Unicode box tables; `herdr` + `agy` TUI can also drop long replies containing wide Markdown tables into blank lines (motivates moving to native structured streams in `sonded` v2).
   - `MachineEditorSheet.saveProfile()` does not immediately disconnect/re-race an active Edge socket after adding `lanHost`.
-  - Pre-existing headless Simulator test failure: `Expanding any collapsible card keeps row height...` (4 parameterized cases in `CollieTests.swift`) lacks accessibility tree elements in headless Simulator; 95/96 tests including `liveSwiftToGoSondedEndToEnd()` pass.
+  - Pre-existing headless Simulator test failure: `Expanding any collapsible card keeps row height...` (4 parameterized cases in `SondeTests.swift`) lacks accessibility tree elements in headless Simulator; core tests including `liveSwiftToGoSondedEndToEnd()` pass.
 
 ## Verification Status (Simulator vs Real Device)
 
 - **Verified via unit tests & Simulator**:
-  - Core logic unit tests in `Collie/Tests/CollieTests.swift` (Herdr snapshot decoding, combined `$HOME` + snapshot parsing, link/Tailscale rewriting, image path resolution, RFC 8709 Ed25519 encoding, shell escaping, wheel accumulator, Reader formatting/reflow/IDs/tip filtering, inline tilde escaping, code language detection, per-CLI slash commands).
+  - Core logic unit tests in `Sonde/Tests/SondeTests.swift` (Herdr snapshot decoding, combined `$HOME` + snapshot parsing, link/Tailscale rewriting, image path resolution, RFC 8709 Ed25519 encoding, shell escaping, wheel accumulator, Reader formatting/reflow/IDs/tip filtering, inline tilde escaping, code language detection, per-CLI slash commands).
   - UI layouts & Demo screens via Simulator (`-seedDemo` / `-route`).
 - **Requires physical iPhone / live host verification**:
   - Cellular ↔ Wi-Fi / Tailscale / WireGuard handoff reconnect latency.

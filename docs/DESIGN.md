@@ -1,8 +1,8 @@
 # Sonde Design System & Interaction Spec
 
-Sonde (formerly Collie) uses a bespoke **Teenage Engineering (OP-1 / OP-XY) industrial hardware design system** implemented in `Collie/Sources/Design/TEDesign.swift` and `Collie/Sources/Design/ReaderStyler.swift`.
+Sonde uses a bespoke **Teenage Engineering (OP-1 / OP-XY) industrial hardware design system** implemented in `Sonde/Sources/Design/TEDesign.swift` and `Sonde/Sources/Design/ReaderStyler.swift`.
 
-> Note: Collie originally started with a prototype using iOS 26 Liquid Glass, then pivoted (`10dd353` onward) to the Teenage Engineering industrial aesthetic for higher information density, zero toolbar truncation, tactile clarity, and consistent cross-surface styling. Do **not** mix Liquid Glass toolbar chrome or translucent system menus back into TE screens.
+> Note: Sonde originally started with a prototype using iOS 26 Liquid Glass, then pivoted (`10dd353` onward) to the Teenage Engineering industrial aesthetic for higher information density, zero toolbar truncation, tactile clarity, and consistent cross-surface styling. Do **not** mix Liquid Glass toolbar chrome or translucent system menus back into TE screens.
 
 ## 1. Visual Language & Color Tokens (`TE`)
 
@@ -64,7 +64,7 @@ Always reuse existing TE primitives instead of inventing ad-hoc styles:
   - iOS 26 SwiftUI `WebView` + `WebPage` inside `InAppBrowserSheet`.
   - `PhotosPicker` and `ShareLink` for system photo access and sharing.
   - `UIScrollView` inside `TEFilePreviewBody` (`ZoomableImageView`), and `QLPreviewController` (`TEQuickLookView`) for native aspect-fit, 1x–6x pinch zoom, inertia pan, and double-tap zoom.
-  - `SwiftTerm` (`CollieTerminalView`) for live PTY rendering.
+  - `SwiftTerm` (`SondeTerminalView`) for live PTY rendering.
 
 ## 4. Session View, Composer & Keyboard Invariants (`TEChatContainerView.swift`, `TerminalSessionView.swift`)
 

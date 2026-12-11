@@ -1,8 +1,8 @@
 # Sonde Technical Architecture
 
-Sonde (formerly Collie; internal target/storage identifiers remain `Collie` / `com.misotofu.collie`) is a peer-to-peer iOS 26+ client (Swift 6, `@Observable`, Swift Concurrency) that connects directly to remote machines over Tailscale + SSH with **zero remote sidecar daemon**.
+Sonde (`com.misotofu.sonde`) is a peer-to-peer iOS 26+ client (Swift 6, `@Observable`, Swift Concurrency) that connects directly to remote machines over LAN / WireGuard / Tailscale via `sonded` or direct SSH fallback.
 
-## 1. Transport & Connection Lifecycle (`Collie/Sources/SSH/`)
+## 1. Transport & Connection Lifecycle (`Sonde/Sources/SSH/`)
 
 - **Library**: `orlandos-nl/Citadel` (`0.12.1`, built on `swift-nio-ssh`), integrated via native Xcode SwiftPM in `Project.swift`.
 - **Single-connection multiplexing (`SSHConnectionManager`)**:
@@ -13,25 +13,25 @@ Sonde (formerly Collie; internal target/storage identifiers remain `Collie` / `c
     3. SFTP uploads & downloads (`withSFTP`).
     4. Local TCP port forwarding (`LocalPortForwardTunnel`).
 - **Authentication & host trust**:
-  - `SSHKeyStore`: generates Curve25519/Ed25519 keys, stores raw private keys (`com.misotofu.collie.ssh-ed25519`) and optional per-machine passwords (`com.misotofu.collie.ssh-password`) in iOS Keychain with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`. Exports RFC 8709 OpenSSH wire public keys, SHA256 fingerprints, and one-line `authorized_keys` install commands. Key metadata is persisted in `UserDefaults`.
+  - `SSHKeyStore`: generates Curve25519/Ed25519 keys, stores raw private keys (`com.misotofu.sonde.ssh-ed25519`) and optional per-machine passwords (`com.misotofu.sonde.ssh-password`) in iOS Keychain with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`. Exports RFC 8709 OpenSSH wire public keys, SHA256 fingerprints, and one-line `authorized_keys` install commands. Key metadata is persisted in `UserDefaults`.
   - `KnownHostsStore` / `TOFUHostKeyValidator`: Trust-On-First-Use SHA256 host key fingerprint verification per `host:port` (stored in `UserDefaults`). Rejects unexpected key changes until explicitly reset in `MachineEditorSheet`.
 - **Foreground reconnect & cold-launch cache**:
   - `ContentView` triggers `connectionManager.handleSceneActive()` on launch and whenever `scenePhase == .active`.
-  - `refreshMachine` combines `$HOME` lookup and `herdr api snapshot` into a **single SSH exec round-trip** (`__COLLIE_HOME__=...` prefix + snapshot JSON, 6s timeout).
-  - If an existing socket stalls or errors after background suspension (`allowRetryOnStaleSocket: true`), Collie immediately drops the dead client/tunnels and retries once.
-  - Snapshots are persisted to `Caches/Collie/snapshots_cache.json` (`isStaleCache = true` on cold boot until live refresh succeeds) so `01 FEED` renders immediately on launch.
-  - Machine profiles are stored as JSON in `Application Support/Collie/machines.json` (`MachineStore`).
+  - `refreshMachine` combines `$HOME` lookup and `herdr api snapshot` into a **single SSH exec round-trip** (`__SONDE_HOME__=...` prefix + snapshot JSON, 6s timeout).
+  - If an existing socket stalls or errors after background suspension (`allowRetryOnStaleSocket: true`), Sonde immediately drops the dead client/tunnels and retries once.
+  - Snapshots are persisted to `Caches/Sonde/snapshots_cache.json` (`isStaleCache = true` on cold boot until live refresh succeeds) so `01 FEED` renders immediately on launch.
+  - Machine profiles are stored as JSON in `Application Support/Sonde/machines.json` (`MachineStore`).
 
 ## 2. Herdr CLI Integration (Protocol v22)
 
-Collie strictly uses documented Herdr CLI commands (no reverse-engineered private socket wire frames) and gracefully falls back to plain SSH when `herdr` is absent (`.connected(herdrAvailable: false)`).
+Sonde strictly uses documented Herdr CLI commands (no reverse-engineered private socket wire frames) and gracefully falls back to plain SSH when `herdr` is absent (`.connected(herdrAvailable: false)`).
 
 - **Binary resolution (`MachineProfile.herdrCommandPrefix`)**: uses custom `herdrPath` if configured, otherwise auto-probes `PATH`, `/opt/homebrew/bin/herdr`, `$HOME/.local/bin/herdr`, and `/usr/local/bin/herdr`.
 - **Snapshot (`HerdrModels.swift`)**:
   - Command: `herdr api snapshot`
   - Decodes `{"id": ..., "result": {"type": "session_snapshot", "snapshot": {version, protocol, focused_*, workspaces, tabs, panes, agents}}}`.
   - Lenient decoding: unknown `agent_status` values fall back to `.unknown`; `pane.effectiveCwd` / `agent.effectiveCwd` prefer `foreground_cwd` over `cwd`; `agent.attachTarget` prefers `name` over `pane_id`.
-- **Pane read (conditional)**: one exec hashes `pane read --source visible` (`cksum`, POSIX sh) and answers `COLLIE_SAME` when the screen has not changed; only otherwise runs `pane read --source recent-unwrapped --lines N`. For an **idle fullscreen agent** herdr serves a deep read by scrolling the app's own history and restoring the viewport (~1 s per 320 lines measured on 2026-11-25), so it must never run on every idle poll. While the agent **works** only one screen is available; `TranscriptStitcher` joins it onto known history.
+- **Pane read (conditional)**: one exec hashes `pane read --source visible` (`cksum`, POSIX sh) and answers `SONDE_SAME` when the screen has not changed; only otherwise runs `pane read --source recent-unwrapped --lines N`. For an **idle fullscreen agent** herdr serves a deep read by scrolling the app's own history and restoring the viewport (~1 s per 320 lines measured on 2026-11-25), so it must never run on every idle poll. While the agent **works** only one screen is available; `TranscriptStitcher` joins it onto known history.
 - **Text & key input**:
   - `herdr pane send-text <pane_id> <quoted_text>` (+ `&& [sleep 0.15 &&] herdr pane send-keys <pane_id> enter` when `submit == true`; the brief 150ms settle pause applies only to `/slash` commands so interactive TUI slash popups like Codex's `/` menu settle before `enter`).
   - `herdr pane send-keys <pane_id> <key...>` for shortcut strip keys and live `READ`-mode interactive panel operations (`sendKeySequence`, e.g. `down down`, `left`/`right`, `enter`, `esc`, `y`/`p`).
@@ -39,7 +39,7 @@ Collie strictly uses documented Herdr CLI commands (no reverse-engineered privat
   - Herdr agent target: `exec sh -lc '<herdr> agent attach <target> --takeover'`.
   - Non-agent Herdr pane / plain shell: opens an interactive shell (`cd <effectiveCwd>` if available); note `herdr agent attach` only resolves registered agents (`agent_not_found` on plain panes), so non-agent Herdr panes send text/keys via `pane send-text`/`send-keys` in Reader mode or run an interactive shell in Terminal mode.
 
-## 3. Dual-Mode Session Pipeline (`Collie/Sources/Terminal/`)
+## 3. Dual-Mode Session Pipeline (`Sonde/Sources/Terminal/`)
 
 `TerminalSessionController` manages two display modes (`SessionDisplayMode`) for Herdr targets (`herdrAgent`, `herdrPane`) and defaults to `.reader` (while `.plainShell` always uses `.terminal`):
 
@@ -60,7 +60,7 @@ Collie strictly uses documented Herdr CLI commands (no reverse-engineered privat
 ### `TERM` Mode (Live PTY via `SwiftTerm`)
 1. Opens `xterm-256color` PTY over Citadel (`withPTY`) and syncs terminal dimensions (`changeSize`).
 2. `PTYByteBufferCoalescer` batches incoming SSH chunks to ~60fps (`16ms` window) before feeding `SwiftTerm` on `@MainActor`.
-3. `CollieTerminalView` (subclass of `SwiftTerm.TerminalView`) suppresses SwiftTerm's default `panMouseGesture` (which hijacks drags as left-click selection), preserves native `UIScrollView` scrollback in normal buffer, and translates vertical swipes in alternate-screen / mouse-mode TUIs into throttled wheel/arrow bursts (`TerminalWheelAccumulator`, max ~9 Hz, capped at 4 ticks per burst) to avoid flooding high-RTT links.
+3. `SondeTerminalView` (subclass of `SwiftTerm.TerminalView`) suppresses SwiftTerm's default `panMouseGesture` (which hijacks drags as left-click selection), preserves native `UIScrollView` scrollback in normal buffer, and translates vertical swipes in alternate-screen / mouse-mode TUIs into throttled wheel/arrow bursts (`TerminalWheelAccumulator`, max ~9 Hz, capped at 4 ticks per burst) to avoid flooding high-RTT links.
 4. Multi-line composer text in live PTY mode uses bracketed paste (`\e[200~...\e[201~`).
 
 ### Background Artifact Detection (`OutputDetectors.swift`)
@@ -70,9 +70,9 @@ Collie strictly uses documented Herdr CLI commands (no reverse-engineered privat
 
 ## 4. Media & In-App Browser Feedback Loops
 
-### SFTP Media (`Collie/Sources/Media/`)
-- **Upload**: `ImageUploadEncoder` optionally resizes to 1600px longest edge JPEG (quality `0.82`, toggled via `@AppStorage("collie.compressUploads")`).
-  - Photo picker & clipboard paste upload to `machine.remoteUploadDir` (default `/tmp/collie-uploads`) and stage as removable chips (`pendingAttachments`) prepended when the user hits Send.
+### SFTP Media (`Sonde/Sources/Media/`)
+- **Upload**: `ImageUploadEncoder` optionally resizes to 1600px longest edge JPEG (quality `0.82`, toggled via `@AppStorage("sonde.compressUploads")`).
+  - Photo picker & clipboard paste upload to `machine.remoteUploadDir` (default `/tmp/sonde-uploads`) and stage as removable chips (`pendingAttachments`) prepended when the user hits Send.
   - Browser screenshots upload and insert/submit immediately with a prompt prefix.
 - **Download / Lightbox (`RemoteImageLightboxView`)**: expands `~/` using cached `remoteHomeDir` (or SFTP `getRealPath(".")`), enforces a `25 MB` max size guard, and renders in `ZoomableImageView` with Save to Photos and `ShareLink`.
 
@@ -81,9 +81,9 @@ Collie strictly uses documented Herdr CLI commands (no reverse-engineered privat
 - `InAppBrowserSheet` rewrites the URL to `http://127.0.0.1:<localPort>` for iOS 26 `WebView(page)`, while preserving the original `displayHostPort` and `tailscaleURL` for Copy / Open in Safari.
 - **Agent feedback actions**:
   - Screenshot capture via `WebPage.exported(as: .image(...))` → SFTP upload → send to active agent.
-  - JS console/error capture via `page.callJavaScript(...)` (injects `window.__collieConsoleHooked` capturing `console.error`, `console.warn`, `window.error`, `unhandledrejection`) → send formatted report to active agent.
+  - JS console/error capture via `page.callJavaScript(...)` (injects `window.__sondeConsoleHooked` capturing `console.error`, `console.warn`, `window.error`, `unhandledrejection`) → send formatted report to active agent.
 
-### Storage tiers (`Collie/Sources/Cache/`)
+### Storage tiers (`Sonde/Sources/Cache/`)
 
 | Tier | Holds | Rules |
 | --- | --- | --- |
@@ -97,7 +97,7 @@ Collie strictly uses documented Herdr CLI commands (no reverse-engineered privat
 - Remote files are revalidated by size + mtime on every open (agents overwrite screenshots in place); offline falls back to the last copy; a deleted file is never served from cache.
 - Prefetch: after a FEED refresh, blocked agents then recent sessions (max 3, foreground only, off in Low Power Mode, never the session on screen).
 
-### Attachments (`Collie/Sources/Media/`)
+### Attachments (`Sonde/Sources/Media/`)
 - **Outgoing** (`AttachmentQueue`): photos + videos (10 at once), any file, pasteboard image/PDF/long text. Copied into the draft outbox first, uploaded two at a time by pipelined SFTP (`SFTPTransfer`, 12 × 32 KB in flight) under collision-free unquoted-safe names, 200 MB cap, retry/remove/preview per chip. A partial upload is removed from the host. Chips stay recoverable until the prompt has been delivered.
 - **Incoming** (`RemoteFileDetector` → `ArtifactsSheet` → `RemoteFilePreviewView`): images, PDF/Office/CSV, media, archives, text. Text/Markdown/CSV and images use native viewers; everything else Quick Look. Over 25 MB asks first. Source files have their own cap so they cannot crowd out deliverables.
 
@@ -105,9 +105,9 @@ Collie strictly uses documented Herdr CLI commands (no reverse-engineered privat
 
 `AgentCLIProfile.detect(from:)` resolves the active agent CLI (`agy` / Antigravity, `claude`, `codex`, `grok`, `gemini`, or `generic`) from `agent.agent` (or pane label) and serves tailored slash command suggestions in the composer tray.
 
-## 6. Unit Test Invariants (`Collie/Tests/CollieTests.swift`)
+## 6. Unit Test Invariants (`Sonde/Tests/SondeTests.swift`)
 
-Swift Testing (`@Suite("Collie Core Logic")`) guards observable invariants without requiring live SSH:
+Swift Testing (`@Suite("Sonde Core Logic")`) guards observable invariants without requiring live SSH:
 - Herdr 0.9.5 snapshot envelope decoding & lenient unknown-status fallback.
 - Combined `$HOME` + `herdr api snapshot` output parsing (both Herdr and SSH-only hosts).
 - ANSI stripping, loopback link detection, and Tailscale MagicDNS URL rewriting.

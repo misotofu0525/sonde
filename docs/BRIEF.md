@@ -1,6 +1,6 @@
 # Sonde Brief
 
-Started 2026-11-24 (renamed from **Collie** to **Sonde** on 2026-11-26; internal repo/target/bundle id intentionally stay `Collie` / `com.misotofu.collie`).
+Started 2026-11-24 (`Sonde` / `com.misotofu.sonde`).
 
 For detailed current implementation specs, see:
 - Product strategy & post-Herdr roadmap: [docs/STRATEGY.md](STRATEGY.md)
@@ -39,6 +39,6 @@ Sonde is a native iOS 26+ peer-to-peer client for connecting directly over LAN /
 
 ## Open Questions / Deferred
 
-- Optional push notifications when backgrounded (decoupled side-channel via Bark/ntfy + URL scheme deep link `collie://...`).
+- Optional push notifications when backgrounded (decoupled side-channel via Bark/ntfy + URL scheme deep link `sonde://...`).
 - Optional structured Markdown reader directly from Claude/Codex/Antigravity session JSONL files (currently Reader parses `herdr pane read --source recent-unwrapped`, which works across all CLIs with zero host-side setup).
 - Dedicated iPad `NavigationSplitView` adaptive layout pass (target family already includes iPad, but current root layout is optimized primarily for iPhone portrait).

@@ -1,6 +1,7 @@
 import ProjectDescription
 
 let developmentTeam = Environment.developmentTeam.getString(default: "")
+let bundleId = Environment.bundleId.getString(default: "com.misotofu.sonde")
 var projectBaseSettings: SettingsDictionary = [
     "CODE_SIGN_STYLE": "Automatic",
 ]
@@ -9,7 +10,7 @@ if !developmentTeam.isEmpty {
 }
 
 let project = Project(
-    name: "Collie",
+    name: "Sonde",
     options: .options(
         automaticSchemesOptions: .disabled,
         defaultKnownRegions: ["zh-Hans", "en", "Base"],
@@ -24,10 +25,10 @@ let project = Project(
     ),
     targets: [
         .target(
-            name: "Collie",
+            name: "Sonde",
             destinations: [.iPhone, .iPad],
             product: .app,
-            bundleId: "com.misotofu.collie",
+            bundleId: bundleId,
             deploymentTargets: .iOS("26.0"),
             infoPlist: .extendingDefault(
                 with: [
@@ -45,8 +46,8 @@ let project = Project(
                     "CFBundleURLTypes": [
                         [
                             "CFBundleTypeRole": "Editor",
-                            "CFBundleURLName": "com.misotofu.collie",
-                            "CFBundleURLSchemes": ["collie", "sonde"],
+                            "CFBundleURLName": .string(bundleId),
+                            "CFBundleURLSchemes": ["sonde"],
                         ],
                     ],
                     "UILaunchScreen": [:],
@@ -63,8 +64,8 @@ let project = Project(
                     ],
                 ]
             ),
-            sources: ["Collie/Sources/**"],
-            resources: ["Collie/Resources/**"],
+            sources: ["Sonde/Sources/**"],
+            resources: ["Sonde/Resources/**"],
             dependencies: [
                 .package(product: "Citadel"),
                 .package(product: "SwiftTerm"),
@@ -80,24 +81,24 @@ let project = Project(
             )
         ),
         .target(
-            name: "CollieTests",
+            name: "SondeTests",
             destinations: [.iPhone, .iPad],
             product: .unitTests,
-            bundleId: "com.misotofu.collie.tests",
+            bundleId: "\(bundleId).tests",
             deploymentTargets: .iOS("26.0"),
             infoPlist: .default,
-            sources: ["Collie/Tests/**"],
-            dependencies: [.target(name: "Collie")],
+            sources: ["Sonde/Tests/**"],
+            dependencies: [.target(name: "Sonde")],
             settings: .settings(base: ["SWIFT_VERSION": "6.0"])
         ),
     ],
     schemes: [
         .scheme(
-            name: "Collie",
+            name: "Sonde",
             shared: true,
-            buildAction: .buildAction(targets: ["Collie"]),
-            testAction: .targets(["CollieTests"], options: .options(language: "zh-Hans", region: "CN")),
-            runAction: .runAction(executable: .executable("Collie"))
+            buildAction: .buildAction(targets: ["Sonde"]),
+            testAction: .targets(["SondeTests"], options: .options(language: "zh-Hans", region: "CN")),
+            runAction: .runAction(executable: .executable("Sonde"))
         ),
     ]
 )

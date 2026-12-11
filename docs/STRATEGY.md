@@ -100,6 +100,6 @@ Inspired by Lauren Tan's (`@poteto`, SpaceX/xAI Grok Bot, `pstack`) late-2026 en
 
 ## 6. Known Follow-Up Items (Captured 2026-12-09)
 
-- `Collie/Sources/Models/ReaderFormatter.swift`: fix adjacent row merging on divider-less `agy` Unicode box tables.
-- `Collie/Sources/UI/MachinesView.swift` (`MachineEditorSheet.saveProfile()`): invalidate/re-race existing Edge connection immediately after editing `lanHost`/`edgePort`, and consider periodic LAN upgrade when connected via Tailscale.
+- `Sonde/Sources/Models/ReaderFormatter.swift`: fix adjacent row merging on divider-less `agy` Unicode box tables.
+- `Sonde/Sources/UI/MachinesView.swift` (`MachineEditorSheet.saveProfile()`): invalidate/re-race existing Edge connection immediately after editing `lanHost`/`edgePort`, and consider periodic LAN upgrade when connected via Tailscale.
 - Verify `Agent/sonded/dist/sonded-linux-amd64` deployment on Linux / Windows WSL hosts.
