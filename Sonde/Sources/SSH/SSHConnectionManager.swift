@@ -1660,7 +1660,10 @@ final class SSHConnectionManager {
         let pane = ShellEscaping.quote(paneId)
         let probe = "\(herdr) pane read \(pane) --source visible --format text"
         let read = "\(herdr) pane read \(pane) --source recent-unwrapped --lines \(lines) --format text"
+        // Claude's start screen snows above its "/snow to turn off" hint. Hashing the flakes would make every poll a deep read.
+        let hint = ShellEscaping.quote(ClaudeScreen.snowHint)
         return "v=$({ \(probe); } && printf .) || exit $?; "
+            + "case \"$v\" in *\(hint)*) v=$(printf %s \"${v%%\(hint)*}\" | LC_ALL=C tr -cd '[:alnum:]')${v##*\(hint)};; esac; "
             + "s=$(printf %s \"$v\" | cksum | tr -s ' ' | tr ' ' ':'); "
             + "if [ \"$s\" = \(ShellEscaping.quote(checksum ?? "-")) ]; then printf '\(sameMarker)%s' \"$s\"; "
             + "else o=$({ \(read); } && printf .) || exit $?; printf '\(sumMarker)%s\\n' \"$s\"; printf %s \"${o%.}\"; fi"

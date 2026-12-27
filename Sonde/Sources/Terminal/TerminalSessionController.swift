@@ -1395,7 +1395,9 @@ final class TerminalSessionController {
     /// solely to tell `TranscriptStitcher` whether the pane is actively streaming.
     nonisolated static func rawTailLooksWorking(_ raw: String) -> Bool {
         guard !raw.isEmpty else { return false }
-        let tail = raw.suffix(2400)
+        // A snowflake looks like a Braille spinner, and plan rows would push the status row out of reach.
+        let screen = ClaudeScreen.separatingSidePanel(ClaudeScreen.flatten(raw).components(separatedBy: "\n")).transcript
+        let tail = screen.joined(separator: "\n").suffix(2400)
         var nonEmptySeen = 0
         for lineSub in tail.split(separator: "\n", omittingEmptySubsequences: true).reversed() {
             let trimmed = lineSub.trimmingCharacters(in: .whitespacesAndNewlines)

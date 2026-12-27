@@ -52,3 +52,19 @@ func TestComputePaneUpdateFallsBackToFullOnMajorRewrite(t *testing.T) {
 		t.Fatalf("expected full mode fallback, got mode=%s len=%d", upd.Mode, len(upd.Text))
 	}
 }
+
+func TestChecksumIgnoresSnow(t *testing.T) {
+	screen := func(sky, prompt string) string {
+		return "  ⠈ Claude Code v2.1.358 " + sky + "\n   " + sky + "\n  /snow to turn off\n❯ " + prompt + "\n"
+	}
+	sum := func(text string) string { return Checksum(withoutSnow(text)) }
+	if sum(screen("⠂  *", "")) != sum(screen("✻ ⠐", "")) {
+		t.Fatal("falling snow must not change the checksum")
+	}
+	if sum(screen("⠂", "")) == sum(screen("⠂", "hello")) {
+		t.Fatal("typing below the snow must change the checksum")
+	}
+	if withoutSnow("⏺ a *b*\n") != "⏺ a *b*\n" {
+		t.Fatal("screens without the snow hint must stay untouched")
+	}
+}

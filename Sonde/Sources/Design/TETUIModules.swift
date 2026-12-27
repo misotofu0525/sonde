@@ -99,6 +99,8 @@ private struct TEActionKeycapDeck: View {
 private struct TETUITabsBar: View {
     let tabs: [String]
     let actions: [ReaderInteractiveAction]
+    /// Question tabs report progress. Plain text does not say which one is open, so tapping them could go astray.
+    var isProgress = false
     let onSendKeys: ([String]) -> Void
 
     private var activeIndex: Int {
@@ -119,7 +121,7 @@ private struct TETUITabsBar: View {
             HStack(spacing: 6) {
                 ForEach(Array(tabs.enumerated()), id: \.offset) { idx, rawTab in
                     let cleanLabel = Self.cleanedLabel(for: rawTab)
-                    let isHighlighted = idx == currentActiveIndex
+                    let isHighlighted = isProgress ? rawTab.hasSuffix("✔") : idx == currentActiveIndex
 
                     Button {
                         handleTap(targetIndex: idx, activeIndex: currentActiveIndex)
@@ -142,6 +144,7 @@ private struct TETUITabsBar: View {
                             .fixedSize()
                     }
                     .buttonStyle(TETactileButtonStyle(pressedScale: 0.94))
+                    .allowsHitTesting(!isProgress)
                 }
             }
             .padding(.horizontal, 12)
@@ -885,8 +888,12 @@ struct TEInteractivePanelCard: View {
             return ("CONFIG", TE.amber, TE.amberWash)
         case .viewer:
             return ("VIEWER", TE.blue, TE.blueWash)
+        case .question:
+            return ("ASK", TE.orange, TE.orangeWash)
         }
     }
+
+    private var awaitsAnswer: Bool { panel.kind == .approval || panel.kind == .question }
 
     private var trimmedSubtitle: String? {
         guard let s = panel.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else {
@@ -912,7 +919,7 @@ struct TEInteractivePanelCard: View {
     }
 
     var body: some View {
-        let isApproval = panel.kind == .approval
+        let isApproval = awaitsAnswer
         TEModuleCard {
             VStack(alignment: .leading, spacing: 0) {
                 headerStrip
@@ -924,7 +931,9 @@ struct TEInteractivePanelCard: View {
 
                 if !panel.tabs.isEmpty {
                     TEHairline()
-                    TETUITabsBar(tabs: panel.tabs, actions: panel.actions, onSendKeys: onSendKeys)
+                    TETUITabsBar(
+                        tabs: panel.tabs, actions: panel.actions, isProgress: panel.kind == .question, onSendKeys: onSendKeys
+                    )
                 }
 
                 if !panel.metadata.isEmpty {
@@ -976,7 +985,7 @@ struct TEInteractivePanelCard: View {
         let inlineSubtitle: String?
         let stackedSubtitle: String?
         if let subtitle = trimmedSubtitle {
-            if subtitle.count <= 18 && !subtitle.contains("/") {
+            if panel.kind != .question, subtitle.count <= 18, !subtitle.contains("/") {
                 inlineSubtitle = subtitle
                 stackedSubtitle = nil
             } else {
@@ -991,9 +1000,9 @@ struct TEInteractivePanelCard: View {
         return VStack(alignment: .leading, spacing: 3.5) {
             HStack(spacing: 7) {
                 TEBreathingLED(
-                    color: panel.kind == .approval ? TE.orange : visual.color,
+                    color: visual.color,
                     size: 6,
-                    active: panel.kind == .approval
+                    active: awaitsAnswer
                 )
 
                 Text(visual.tag)
@@ -1029,8 +1038,8 @@ struct TEInteractivePanelCard: View {
 
             if let stackedSubtitle {
                 Text(stackedSubtitle)
-                    .font(TE.mono(10.5))
-                    .foregroundStyle(TE.inkMuted)
+                    .font(panel.kind == .question ? .system(size: 15, weight: .semibold) : TE.mono(10.5))
+                    .foregroundStyle(panel.kind == .question ? TE.ink : TE.inkMuted)
                     .lineSpacing(1.5)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1196,14 +1205,15 @@ struct TEInteractivePanelCard: View {
                     Text(option.label)
                         .font(.system(size: 13.5, weight: option.isSelected ? .semibold : .medium))
                         .foregroundStyle(TE.ink)
-                        .lineLimit(2)
+                        // What the user is agreeing to must never be cut off.
+                        .lineLimit(awaitsAnswer ? nil : 2)
                         .fixedSize(horizontal: false, vertical: true)
 
                     if let detail, !detail.isEmpty {
                         Text(detail)
                             .font(TE.mono(11))
                             .foregroundStyle(TE.inkSecondary)
-                            .lineLimit(2)
+                            .lineLimit(awaitsAnswer ? nil : 2)
                             .lineSpacing(1.5)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -1212,7 +1222,12 @@ struct TEInteractivePanelCard: View {
 
                 if (badge?.isEmpty == false) || showTrailingShortcut {
                     HStack(spacing: 5) {
-                        if let badge, !badge.isEmpty {
+                        if badge == "☐" || badge == "☑" {
+                            Image(systemName: badge == "☑" ? "checkmark.square.fill" : "square")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(badge == "☑" ? TE.orange : TE.inkMuted)
+                                .accessibilityLabel(badge == "☑" ? "已选" : "未选")
+                        } else if let badge, !badge.isEmpty {
                             let palette = TETUIStatusPalette.badgeStyle(for: badge)
                             Text(badge.uppercased())
                                 .font(TE.silkscreen(8.5, weight: .bold))

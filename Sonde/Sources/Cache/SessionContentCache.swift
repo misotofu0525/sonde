@@ -234,7 +234,8 @@ struct SessionPreviewSummary: Codable, Equatable, Sendable {
     private static func snippetLine(from block: ReaderBlock) -> String? {
         switch block {
         case .interactivePanel(_, let panel):
-            let head = compactLine(panel.title, maxLength: 88) ?? compactLine(panel.subtitle, maxLength: 88)
+            let question = panel.kind == .question ? compactLine(panel.subtitle, maxLength: 88) : nil
+            let head = question ?? compactLine(panel.title, maxLength: 88) ?? compactLine(panel.subtitle, maxLength: 88)
             return head.map { "● 等待确认：\($0)" }
         case .statusGroup(_, let steps):
             let headline = steps.last { $0.icon != ClaudeTranscriptParser.subResultIcon } ?? steps.last
@@ -263,7 +264,8 @@ struct SessionPreviewSummary: Codable, Equatable, Sendable {
     private static func activityText(from block: ReaderBlock) -> String? {
         switch block {
         case .interactivePanel(_, let panel):
-            let head = compactLine(panel.title) ?? compactLine(panel.subtitle)
+            let question = panel.kind == .question ? compactLine(panel.subtitle) : nil
+            let head = question ?? compactLine(panel.title) ?? compactLine(panel.subtitle)
             return head.map { "等待确认 · \($0)" } ?? "等待确认操作"
         case .statusGroup(_, let steps):
             let headline = steps.last { $0.icon != ClaudeTranscriptParser.subResultIcon && $0.icon != "xmark.circle.fill" } ?? steps.last

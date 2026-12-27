@@ -441,7 +441,7 @@ func (h *Hub) readAndCachePane(ctx context.Context, w *paneWatcher, forceDeep bo
 	if err != nil {
 		return PaneUpdate{}, err
 	}
-	visSum := Checksum(vis.Text)
+	visSum := Checksum(withoutSnow(vis.Text))
 	if !forceDeep && visSum == prevVisibleSum && prevFullText != "" {
 		return PaneUpdate{
 			PaneID:   w.paneID,

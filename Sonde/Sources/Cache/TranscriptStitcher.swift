@@ -12,11 +12,13 @@ enum TranscriptStitcher {
     /// - Parameter isWorking: the agent is mid-turn, so a screen that shares nothing with the history means
     ///   output scrolled past between two polls. An idle screen without overlap is a new conversation.
     static func merge(previous: String, next: String, isWorking: Bool, maxLines: Int) -> String {
-        let old = lines(previous)
+        // Snow and side panels redraw every frame; compared raw, no two reads of the same screen would ever overlap.
+        let next = ClaudeScreen.flatten(next)
+        let old = ClaudeScreen.separatingSidePanel(lines(ClaudeScreen.flatten(previous))).transcript
         let new = lines(next)
         guard !old.isEmpty, !new.isEmpty else { return next }
 
-        if let join = findJoin(old: old, new: new) {
+        if let join = findJoin(old: old, new: new) ?? findReflowedJoin(old: old, new: new) {
             // Rows before the anchor come from history: the top of a fullscreen view can be a pinned prompt.
             guard join.old > join.new else { return next }
             return tail(Array(old[..<join.old]) + new[join.new...], maxLines)
@@ -42,6 +44,21 @@ enum TranscriptStitcher {
             where old[index] == anchor[0] && Array(old[index..<(index + anchorLength)]) == anchor {
                 return (index, start)
             }
+        }
+        return nil
+    }
+
+    /// The same message wrapped at another width (the pane was resized or a side panel opened): compare without spaces.
+    private static func findReflowedJoin(old: [String], new: [String]) -> (old: Int, new: Int)? {
+        func message(_ rows: [String], at start: Int) -> String? {
+            guard rows[start].hasPrefix("⏺ ") else { return nil }
+            let end = rows[(start + 1)...].firstIndex { $0.isEmpty } ?? rows.count
+            let text = rows[start..<end].joined().filter { !$0.isWhitespace }
+            return text.count >= 24 ? text : nil
+        }
+        for start in new.indices {
+            guard let wanted = message(new, at: start) else { continue }
+            if let index = old.indices.last(where: { message(old, at: $0) == wanted }) { return (index, start) }
         }
         return nil
     }

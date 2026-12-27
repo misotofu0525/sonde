@@ -118,6 +118,8 @@ enum ReaderInteractivePanelKind: String, Equatable, Hashable, Sendable {
     case settings
     case mcpList
     case viewer
+    /// Claude asks the user something; a digit answers (or toggles) an option in one tap.
+    case question
 }
 
 struct ReaderInteractiveOption: Identifiable, Equatable, Hashable, Sendable {
@@ -154,7 +156,7 @@ struct ReaderInteractivePanel: Equatable, Hashable, Sendable {
     let hasCursorNavigation: Bool
 
     func keysForSelectingOption(_ option: ReaderInteractiveOption) -> [String] {
-        if kind == .approval, let shortcut = option.shortcutKey, !shortcut.isEmpty {
+        if kind == .approval || kind == .question, let shortcut = option.shortcutKey, !shortcut.isEmpty {
             return [shortcut]
         }
         if option.isSelected {
@@ -597,6 +599,17 @@ enum ReaderFormatter {
     private enum ParsedModal {
         case metric(ReaderMetricPanel)
         case interactive(ReaderInteractivePanel)
+        /// A panel that decides about something worth reading first: a plan, or a file edit.
+        case document([String], ReaderInteractivePanel)
+        case change(ReaderFileChange, ReaderInteractivePanel)
+
+        var awaitsDecision: Bool {
+            switch self {
+            case .metric: false
+            case .interactive(let panel): panel.kind == .approval || panel.kind == .question
+            case .document, .change: true
+            }
+        }
     }
 
     static func format(_ raw: String) -> [ReaderBlock] {
@@ -605,17 +618,35 @@ enum ReaderFormatter {
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
 
-        var lines = stripped.components(separatedBy: "\n")
+        let (screen, sidePanel) = ClaudeScreen.separatingSidePanel(
+            ClaudeScreen.flatten(stripped).components(separatedBy: "\n")
+        )
+        var lines = screen
 
         let claudeWidth = claudePaneWidth(lines)
         let detectedPaneWidth = claudeWidth ?? genericPaneWidth(lines)
 
         // Extract live bottom modal BEFORE bottom TUI chrome stripping consumes its footer.
         let extractedModal = extractBottomModal(from: lines)
+        let roster = ClaudeScreen.agentRoster(lines)
         lines = stripBottomTUIChrome(extractedModal.prefixLines)
+        if extractedModal.modal?.awaitsDecision == true {
+            lines = ClaudeTranscriptParser.markingPendingStep(lines)
+        }
 
         var blocks: [ReaderBlock] = []
+        // Scrolled halfway through /context: the header is gone, but the token grid is still beside the legend.
+        if let end = lines.firstIndex(where: { $0.hasPrefix("❯") || $0.hasPrefix("⏺") || $0.contains("Context Usage") }) ?? lines.indices.last,
+           !lines[end].contains("Context Usage") {
+            for row in 0..<end {
+                lines[row] = lines[row].replacingOccurrences(
+                    of: #"^\s*(?:[⛀⛁⛶⛝](?: |$)){5,}\s*"#, with: "  ", options: .regularExpression
+                )
+            }
+        }
+
         var occurrenceCounts: [String: Int] = [:]
+        var unfencedCode: String?
         var i = 0
 
         func stableID(kind: String, content: String) -> Int {
@@ -634,10 +665,50 @@ enum ReaderFormatter {
             joinTerminalRows(text, previousRow: previousRow, nextRow: nextRow, paneWidth: claudeWidth)
         }
 
+        /// Claude's plan as readable Markdown, plus the START key when it waits in the side panel.
+        func emitPlan(_ rows: [String], isSidePanel: Bool) {
+            var body = dedent(rows)
+            let footer = body.last?.trimmingCharacters(in: .whitespaces) ?? ""
+            let canStart = isSidePanel && footer.hasPrefix("[ Start ]")
+            if isSidePanel, canStart || footer.hasSuffix("to comment") { body.removeLast() }
+            let isWriting = body.contains { $0.trimmingCharacters(in: .whitespaces) == "Writing plan…" }
+            // Rows are indented like assistant prose, so the transcript rules (forced wraps, nested lists) apply.
+            let width = (rows.map(tableDisplayWidth).max() ?? 0) + 1
+            let rule = String(repeating: "─", count: max(30, width))
+            let plan = format((["⏺ PLAN", ""] + body.map { "  " + $0 } + ["", rule, "❯", rule]).joined(separator: "\n"))
+            for (index, block) in plan.enumerated() {
+                let id = stableID(kind: "plan", content: "\(index)|\(block.contentKey)")
+                if index == 0 {
+                    blocks.append(.heading(id: id, level: 1, text: "PLAN"))
+                } else if index == 1, !isWriting, case .paragraph(_, let title) = block {
+                    blocks.append(.heading(id: id, level: 2, text: title))
+                } else if case .paragraph(_, "Writing plan…") = block {
+                    continue
+                } else {
+                    blocks.append(block.withID(id))
+                }
+            }
+            guard canStart else { return }
+            let panel = ReaderInteractivePanel(
+                kind: .approval, title: "Plan ready", subtitle: "Start executing this plan?", searchQuery: nil,
+                tabs: [], metadata: [], commandPreview: nil, options: [], slider: nil, bodyLines: [], footerHint: nil,
+                actions: [ReaderInteractiveAction(id: "start", label: "START", keyName: "enter", isPrimary: true)],
+                hasCursorNavigation: false
+            )
+            emit("interactive:approval", panel.title) { .interactivePanel(id: $0, panel: panel) }
+        }
+
         func emitProse(_ raw: String) {
             let text = ClaudeTranscriptParser.strippingSummaryMarker(raw)
             guard !text.isEmpty else { return }
-            if claudeWidth != nil, looksLikeUnfencedCode(text) {
+            if claudeWidth != nil, case .codeBlock(_, let above)? = blocks.last, unfencedCode == above, isCodeRow(text) {
+                // A blank line inside a code block splits it; the parts belong together.
+                blocks.removeLast()
+                let whole = above + "\n\n" + text
+                unfencedCode = whole
+                emit("code", whole) { .codeBlock(id: $0, text: whole) }
+            } else if claudeWidth != nil, looksLikeUnfencedCode(text) {
+                unfencedCode = text
                 emit("code", text) { .codeBlock(id: $0, text: text) }
             } else {
                 emit("p", text) { .paragraph(id: $0, text: text) }
@@ -676,6 +747,14 @@ enum ReaderFormatter {
             // 0b3. Skip Claude Code verbose transcript right-aligned timestamps (`01:31 PM claude-opus-5-5`)
             if isClaudeVerboseTimestampLine(line, trimmed: trimmed) {
                 i += 1
+                continue
+            }
+
+            if let answers = ClaudeTranscriptParser.parseAnswers(lines: lines, startIndex: i) {
+                emit("event:commandReceipt", "\(answers.event.title)|\(answers.event.detail ?? "")") {
+                    .systemEvent(id: $0, event: answers.event)
+                }
+                i = answers.nextIndex
                 continue
             }
 
@@ -786,6 +865,23 @@ enum ReaderFormatter {
             if let (event, nextIndex) = parseCommandReceiptBlock(lines: lines, startIndex: i) {
                 emit("event:commandReceipt", event.title) { .systemEvent(id: $0, event: event) }
                 i = nextIndex
+                continue
+            }
+
+            // 0f4a. Start-screen mail notice (`✉ You've got mail · a letter from … · /letter to open`)
+            if trimmed.hasPrefix("✉ "), leadingSpaces(line) <= 4 {
+                var text = String(trimmed.dropFirst(2))
+                i += 1
+                while i < lines.count, leadingSpaces(lines[i]) >= 2, !isStructuralBoundary(lines[i].trimmingCharacters(in: .whitespaces)),
+                      !lines[i].allSatisfy(\.isWhitespace) {
+                    text = joinReflowed(text, lines[i].trimmingCharacters(in: .whitespaces))
+                    i += 1
+                }
+                let parts = text.components(separatedBy: " · ")
+                let event = ReaderSystemEvent(
+                    kind: .callout, title: parts[0], detail: parts.count > 1 ? parts.dropFirst().joined(separator: " · ") : nil
+                )
+                emit("event:callout", event.title) { .systemEvent(id: $0, event: event) }
                 continue
             }
 
@@ -1280,8 +1376,24 @@ enum ReaderFormatter {
         while case .divider = blocks.first { blocks.removeFirst() }
         while case .divider = blocks.last { blocks.removeLast() }
 
+        if !roster.isEmpty {
+            let id = stableID(kind: "subagent", content: "claude-roster")
+            // The spinner stays last: it is what tells the poller that the agent is working.
+            var index = blocks.count
+            if case .statusGroup(_, let steps)? = blocks.last, steps.contains(where: { $0.icon == "ellipsis.circle" }) { index -= 1 }
+            blocks.insert(.subagentGroup(id: id, agents: roster), at: index)
+        }
+
+        if !sidePanel.isEmpty { emitPlan(sidePanel, isSidePanel: true) }
+
         if let modal = extractedModal.modal {
             switch modal {
+            case .document(let rows, let panel):
+                emitPlan(rows, isSidePanel: false)
+                emit("interactive:\(panel.kind.rawValue)", panel.title) { .interactivePanel(id: $0, panel: panel) }
+            case .change(let change, let panel):
+                emit("change:pending", "\(change.verb)|\(change.path ?? "")") { .fileChange(id: $0, change: change) }
+                emit("interactive:\(panel.kind.rawValue)", panel.title) { .interactivePanel(id: $0, panel: panel) }
             case .metric(let panel):
                 emit("metric", panel.title) { .metricPanel(id: $0, panel: panel) }
             case .interactive(let panel):
@@ -1302,11 +1414,8 @@ enum ReaderFormatter {
 
     /// Pane width of a Claude Code buffer, read off its full-width prompt-box rule. Nil for other CLIs.
     private static func claudePaneWidth(_ lines: [String]) -> Int? {
-        guard lines.contains(where: { $0.hasPrefix("⏺ ") }) else { return nil }
-        let width = lines.lazy
-            .filter { $0.hasPrefix("────") && $0.trimmingCharacters(in: .whitespaces).allSatisfy { $0 == "─" } }
-            .map(\.count)
-            .max() ?? 0
+        guard lines.contains(where: { $0.hasPrefix("⏺ ") }) || ClaudeScreen.promptBox(lines) != nil else { return nil }
+        let width = lines.lazy.filter { $0.hasPrefix("────") && ClaudeScreen.isRule($0) }.map(tableDisplayWidth).max() ?? 0
         return width >= 30 ? width : nil
     }
 
@@ -1347,7 +1456,12 @@ enum ReaderFormatter {
         guard let paneWidth else { return true }
         let previous = previousRow.replacingOccurrences(of: #"\s+$"#, with: "", options: .regularExpression)
         let nextUnit = firstBreakableUnitWidth(nextRow)
-        return tableDisplayWidth(previous) + 1 + nextUnit > paneWidth - 10
+        if tableDisplayWidth(previous) + 1 + nextUnit > paneWidth - 10 { return true }
+        // Claude moves an unspaced run ("里，可以直接取真实数据。") to the next row whole, however short that leaves this one.
+        guard let last = previous.last, !"。！？.!?:：;；".contains(last),
+              let run = nextRow.split(whereSeparator: \.isWhitespace).first,
+              run.unicodeScalars.contains(where: isCJK) else { return false }
+        return tableDisplayWidth(previous) + 1 + tableDisplayWidth(String(run)) > paneWidth
     }
 
     private static func joinTerminalRows(_ text: String, previousRow: String, nextRow: String, paneWidth: Int?) -> String {
@@ -1367,6 +1481,7 @@ enum ReaderFormatter {
     private static func looksLikeUnfencedCode(_ text: String) -> Bool {
         let rows = text.components(separatedBy: "\n")
         guard rows.count >= 2, text.unicodeScalars.allSatisfy({ $0.isASCII }) else { return false }
+        if rows.contains(where: isCodeRow), rows.dropFirst().contains(where: { leadingSpaces($0) >= 2 }) { return true }
         let hits = rows.filter { row in
             let t = row.trimmingCharacters(in: .whitespaces)
             return t.hasSuffix("{") || t.hasSuffix("}") || t.hasSuffix(";") || t.hasSuffix(")") || t.hasSuffix("\\")
@@ -1374,6 +1489,16 @@ enum ReaderFormatter {
                 || t.contains(" = ") || t.contains("&&") || t.contains(" --")
         }.count
         return hits * 2 >= rows.count
+    }
+
+    /// Rows that read as code on their own: definitions, assignments, bare calls.
+    private static func isCodeRow(_ text: String) -> Bool {
+        let row = text.components(separatedBy: "\n")[0].trimmingCharacters(in: .whitespaces)
+        guard row.unicodeScalars.allSatisfy(\.isASCII) else { return false }
+        return row.range(
+            of: #"^(?:(?:async )?(?:def|class|func|fn|function|struct|enum|interface|impl) \w.*[:({]\s*$|(?:let|const|var) \w+\s*[:=]|(?:from \S+ )?import [\w{*]|return\b.*[\w)\];]$|[\w.]+\(.*\);?$|[\w.\[\]]+ = \S|#!/|@\w+)"#,
+            options: .regularExpression
+        ) != nil
     }
 
     static func strippingBottomChrome(_ rawLines: [String]) -> [String] { stripBottomTUIChrome(rawLines) }
@@ -1385,10 +1510,23 @@ enum ReaderFormatter {
         }
         guard !lines.isEmpty else { return lines }
 
+        var strippedInputPromptBox = false
+        if let box = ClaudeScreen.promptBox(lines) {
+            // Whatever Claude prints from the box down (mode bar, update notes, agent roster) is chrome.
+            let width = tableDisplayWidth(lines[box.bottom])
+            strippedInputPromptBox = true
+            lines = Array(lines[..<box.top])
+            // Right-aligned hint directly above the box ("talk with Claude out loud · /voice call").
+            if let last = lines.last, leadingSpaces(last) >= 10, tableDisplayWidth(last) >= width - 6 {
+                lines.removeLast()
+            }
+            while let last = lines.last, last.allSatisfy(\.isWhitespace) { lines.removeLast() }
+            guard !lines.isEmpty else { return lines }
+        }
+
         var cutIndex = lines.count
         var scan = lines.count - 1
         let minScan = max(0, lines.count - 26)
-        var strippedInputPromptBox = false
 
         while scan >= minScan {
             let trimmed = lines[scan].trimmingCharacters(in: .whitespaces)
@@ -1540,6 +1678,8 @@ enum ReaderFormatter {
         guard !candidateTrimmed.isEmpty else { return false }
         guard leadingSpaces(candidate) >= 2 else { return false }
         guard !isUserPromptHardBoundary(candidate, trimmed: candidateTrimmed) else { return false }
+        // Claude's collapsed tool rows sit in the same column as a second prompt paragraph.
+        if promptGlyph == "❯", ClaudeTranscriptParser.isToolRow(lines: lines, at: nextNonEmptyIndex) { return false }
 
         // Look ahead up to 60 lines for an unmistakable assistant turn marker before the next divider
         // or next user prompt. If one appears, this indented block sits strictly between the user's
@@ -3382,6 +3522,10 @@ enum ReaderFormatter {
         let noSpaceAfter = CharacterSet(charactersIn: "/.-_([{（【「『“‘")
         let noSpaceBefore = CharacterSet(charactersIn: ".,;:!?)]}，。；：！？、）】」』”’")
 
+        // "… Sonnet 5.6." + "/model to switch": a full stop ends a sentence, it does not start a path.
+        if lhs.hasSuffix("."), rhs.range(of: #"^/[a-z][\w-]* "#, options: .regularExpression) != nil {
+            return lhs + " " + rhs
+        }
         // A standalone ` /` (`chiptune /` + `video`) is an alternation separator, not a POSIX path prefix.
         if lhs.hasSuffix(" /") {
             return lhs + " " + rhs
@@ -4575,11 +4719,18 @@ enum ReaderFormatter {
     // MARK: - Live Bottom Modals (`agy` & `codex`)
 
     private static func extractBottomModal(from rawLines: [String]) -> (prefixLines: [String], modal: ParsedModal?) {
-        var lines = rawLines
+        var lines = ClaudeDialogParser.joiningWrappedFooter(rawLines)
         while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
             lines.removeLast()
         }
         guard !lines.isEmpty else { return (rawLines, nil) }
+
+        if let dialog = ClaudeDialogParser.parse(lines) {
+            return (
+                Array(lines[..<dialog.startIndex]),
+                dialog.document.isEmpty ? .interactive(dialog.panel) : .document(dialog.document, dialog.panel)
+            )
+        }
 
         // Trim optional trailing status bar line (`auto · Gemini 4 Neon · high`) when checking for agy modal footers.
         var footerIndex = lines.count - 1
@@ -4597,8 +4748,8 @@ enum ReaderFormatter {
         let footerLower = footerTrimmed.lowercased()
 
         // 0a. Claude Code Bash Permission Approval Modal (`Esc to cancel · Tab to amend` / `Do you want to proceed?` + `❯ 1. Yes`)
-        if let (startIdx, panel) = extractClaudeApprovalModal(lines: lines, footerIndex: footerIndex, footerLower: footerLower, footerLine: footerTrimmed) {
-            return (Array(lines[..<startIdx]), .interactive(panel))
+        if let (startIdx, panel, change) = extractClaudeApprovalModal(lines: lines, footerIndex: footerIndex, footerLower: footerLower, footerLine: footerTrimmed) {
+            return (Array(lines[..<startIdx]), change.map { .change($0, panel) } ?? .interactive(panel))
         }
 
         // 0b. Claude Code `▔` (U+2594) Overline-Anchored Modals (Settings Status/Config/Usage/Stats, Permissions, MCP, Select model, Help, Memory)
@@ -6169,16 +6320,7 @@ enum ReaderFormatter {
     // MARK: - Live Bottom Modals (Claude Code `v2.1+`)
 
     private static func isClaudeModalTopRule(_ trimmed: String) -> Bool {
-        guard trimmed.count >= 10 else { return false }
-        var overlineCount = 0
-        for scalar in trimmed.unicodeScalars {
-            if scalar == "\u{2594}" {
-                overlineCount += 1
-            } else if scalar != " " {
-                return false
-            }
-        }
-        return overlineCount >= 10
+        ClaudeDialogParser.isOverline(trimmed)
     }
 
     private static func isClaudeDashedRule(_ trimmed: String) -> Bool {
@@ -6200,22 +6342,26 @@ enum ReaderFormatter {
             && isBoxDrawingTableRuleLine(trimmed)
     }
 
-    private static func extractClaudeSearchBoxQuery(_ trimmed: String) -> String? {
-        guard trimmed.hasPrefix("│"), trimmed.hasSuffix("│"), trimmed.contains("⌕") else {
+    static func extractClaudeSearchBoxQuery(_ trimmed: String) -> String? {
+        var inner: String
+        if trimmed.hasPrefix("⌕") {
+            inner = trimmed
+        } else if trimmed.hasPrefix("│"), trimmed.hasSuffix("│"), trimmed.contains("⌕") {
+            inner = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+        } else {
             return nil
         }
-        var inner = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
         if inner.hasPrefix("⌕") {
             inner = String(inner.dropFirst()).trimmingCharacters(in: .whitespaces)
         }
         let lower = inner.lowercased()
-        if lower.isEmpty || lower == "search…" || lower == "search..." || lower == "search settings…" || lower == "search settings..." {
+        if lower.isEmpty || lower == "type to search" || (lower.hasPrefix("search") && (lower.hasSuffix("…") || lower.hasSuffix("..."))) {
             return ""
         }
         return inner
     }
 
-    private static func isClaudeListOverflowHint(_ trimmed: String) -> Bool {
+    static func isClaudeListOverflowHint(_ trimmed: String) -> Bool {
         trimmed.range(of: #"^[↓↑]\s+\d+\s+more$"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
@@ -6346,7 +6492,24 @@ enum ReaderFormatter {
             return (topRuleIndex, .interactive(panel))
         }
 
-        // Fallback: generic overline modal
+        // Fallback: any other cursor list, then a plain viewer
+        if let titleRow = bodySlice.firstIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
+           let list = ClaudeDialogParser.cursorList(
+               title: firstNonEmpty, content: Array(bodySlice[(titleRow + 1)...]), footer: footerLine ?? "esc to close"
+           ) {
+            return (topRuleIndex, .interactive(list))
+        }
+        if firstNonEmpty.hasPrefix("╭") {
+            let page = bodySlice.map { row in
+                let inner = row.trimmingCharacters(in: .whitespaces)
+                return inner.hasPrefix("│") ? inner.trimmingCharacters(in: CharacterSet(charactersIn: "│ ")) : ""
+            }
+            let isLetter = page.first { !$0.isEmpty }?.hasPrefix("✉") == true
+            let panel = parseAgyGenericViewerModal(
+                title: isLetter ? "Letter" : "Claude Code", lines: page.filter { $0 != "✉" }, footerLine: footerLine ?? "esc to close"
+            )
+            return (topRuleIndex, .interactive(panel))
+        }
         let fallback = parseAgyGenericViewerModal(title: firstNonEmpty, lines: bodySlice, footerLine: footerLine ?? "Esc to close")
         return (topRuleIndex, .interactive(fallback))
     }
@@ -6398,8 +6561,47 @@ enum ReaderFormatter {
         return hasBlock
     }
 
-    private static func parseClaudeUsageModal(lines: [String], footerLine: String?) -> ReaderMetricPanel {
+    /// Current layout, one paragraph per limit: "Current session · 2x · Resets 2:20pm (Asia/Shanghai)", a bar, and
+    /// "6% used · 11m of 5h". Returns the rows that are left for the older layout.
+    private static func extractClaudeUsageLimits(_ lines: [String]) -> (bars: [ReaderMetricBar], rest: [String]) {
         var bars: [ReaderMetricBar] = []
+        var rest: [String] = []
+        for paragraph in lines.split(whereSeparator: { $0.allSatisfy(\.isWhitespace) }) {
+            let rows = paragraph.map { $0.trimmingCharacters(in: .whitespaces) }
+            defer { rest.append("") }
+            guard rows.count >= 2, rows[0].contains(" · "),
+                  let used = rows.lastIndex(where: { $0.range(of: #"^\d+(?:\.\d+)?% used\b"#, options: .regularExpression) != nil }),
+                  let percent = Double(rows[used].prefix { $0.isNumber || $0 == "." }) else {
+                rest += paragraph
+                continue
+            }
+            var parts: [String] = []
+            for row in rows[..<used] where !row.allSatisfy({ "█▉▊▋▌▍▎▏▓▒░┃│ ".contains($0) }) {
+                if let last = parts.last, !row.hasPrefix("Up to") {
+                    parts[parts.count - 1] = joinReflowed(last, row)
+                } else {
+                    parts.append(row)
+                }
+            }
+            let title = parts.joined(separator: " · ").components(separatedBy: " · ")
+            let usage = rows[used].components(separatedBy: " · ")
+            let detail = Array(usage.dropFirst()) + title.dropFirst()
+            bars.append(ReaderMetricBar(
+                id: "limit-\(bars.count)", label: title[0], percent: percent, valueText: usage[0],
+                detail: detail.isEmpty ? nil : detail.joined(separator: " · ")
+            ))
+        }
+        return (bars, rest)
+    }
+
+    private static func parseClaudeUsageModal(lines rawLines: [String], footerLine: String?) -> ReaderMetricPanel {
+        var contributors: [ReaderKeyValue] = []
+        // Braille artwork above the limits, and the "↓" scroll hint at the right edge, carry no information here.
+        let cleaned = rawLines
+            .filter { !$0.unicodeScalars.contains { (0x2800...0x28FF).contains($0.value) } }
+            .map { $0.replacingOccurrences(of: #"\s{3,}[↓↑]\s*$"#, with: "", options: .regularExpression) }
+        let (limits, lines) = extractClaudeUsageLimits(cleaned)
+        var bars = limits
         var sessionKVs: [ReaderKeyValue] = []
         var footnoteParagraphs: [String] = []
         var currentFootnote = ""
@@ -6423,6 +6625,35 @@ enum ReaderFormatter {
             }
             if !skippedHeader && trimmed.hasPrefix("Settings") {
                 skippedHeader = true
+                idx += 1
+                continue
+            }
+
+            // "50%  Start fresh when you switch tasks · run /clear" and "Explore      7%"
+            if let row = trimmed.range(of: #"^\d+%\s{2,}"#, options: .regularExpression) {
+                flushFootnote()
+                var text = String(trimmed[row.upperBound...])
+                let column = leadingSpaces(lines[idx]) + 3
+                idx += 1
+                while idx < lines.count, leadingSpaces(lines[idx]) > column, !lines[idx].allSatisfy(\.isWhitespace) {
+                    text = joinReflowed(text, lines[idx].trimmingCharacters(in: .whitespaces))
+                    idx += 1
+                }
+                contributors.append(ReaderKeyValue(
+                    id: "share-\(contributors.count)", key: trimmed[row].trimmingCharacters(in: .whitespaces), value: text, status: nil
+                ))
+                continue
+            }
+            if trimmed.hasSuffix("% of usage") {
+                idx += 1
+                continue
+            }
+            if let share = trimmed.range(of: #"\s{2,}\d+%$"#, options: .regularExpression) {
+                flushFootnote()
+                contributors.append(ReaderKeyValue(
+                    id: "share-\(contributors.count)", key: String(trimmed[..<share.lowerBound]),
+                    value: trimmed[share].trimmingCharacters(in: .whitespaces), status: nil
+                ))
                 idx += 1
                 continue
             }
@@ -6556,6 +6787,11 @@ enum ReaderFormatter {
                 subtitle: nil,
                 bars: bars,
                 keyValues: []
+            ))
+        }
+        if !contributors.isEmpty {
+            sections.append(ReaderMetricSection(
+                id: "contributors", title: "LAST 24H", subtitle: nil, bars: [], keyValues: contributors
             ))
         }
         if !sessionKVs.isEmpty {
@@ -7160,11 +7396,12 @@ enum ReaderFormatter {
             let lower = trimmed.lowercased()
             if (trimmed.hasPrefix("◐") || trimmed.hasPrefix("◑") || trimmed.hasPrefix("○") || trimmed.hasPrefix("●"))
                 && lower.contains("effort") {
-                let steps = ["Low", "Medium", "High", "Max"]
+                let steps = ["Low", "Medium", "High", "XHigh", "Max"]
                 let selectedIndex: Int = {
                     if lower.contains("low effort") { return 0 }
+                    if lower.contains("xhigh effort") { return 3 }
                     if lower.contains("high effort") { return 2 }
-                    if lower.contains("max effort") { return 3 }
+                    if lower.contains("max effort") { return 4 }
                     return 1
                 }()
                 let desc = lower.contains("(default)") ? "(default) · ←/→ to adjust" : "←/→ to adjust"
@@ -7277,7 +7514,8 @@ enum ReaderFormatter {
                 continue
             }
             if trimmed.isEmpty { continue }
-            contentLines.append(raw)
+            if extractClaudeSearchBoxQuery(trimmed) != nil { continue }
+            contentLines.append(raw.replacingOccurrences(of: "❯", with: " "))
         }
 
         let joinedLower = contentLines.joined(separator: "\n").lowercased()
@@ -7337,6 +7575,19 @@ enum ReaderFormatter {
             if working.hasPrefix("❯ ") {
                 isSelected = true
                 working = String(working.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                // Auto-memory keeps a dimmed marker of its own; the cursor is always the lowest one.
+                options = options.map {
+                    ReaderInteractiveOption(
+                        id: $0.id, index: $0.index, label: $0.label, detail: $0.detail, badge: $0.badge,
+                        status: $0.status, isSelected: false, shortcutKey: $0.shortcutKey
+                    )
+                }
+            } else if working.hasPrefix("for "), let last = options.popLast() {
+                options.append(ReaderInteractiveOption(
+                    id: last.id, index: last.index, label: last.label, detail: working, badge: last.badge,
+                    status: last.status, isSelected: last.isSelected, shortcutKey: last.shortcutKey
+                ))
+                continue
             }
 
             var label: String
@@ -7400,7 +7651,7 @@ enum ReaderFormatter {
         footerIndex: Int,
         footerLower: String,
         footerLine: String
-    ) -> (startIndex: Int, panel: ReaderInteractivePanel)? {
+    ) -> (startIndex: Int, panel: ReaderInteractivePanel, change: ReaderFileChange?)? {
         let isExplicitClaudeApprovalFooter = footerLower.contains("esc to cancel") && footerLower.contains("tab to amend")
 
         // Also allow matching when `Do you want to proceed?` + `❯ 1. Yes` sit near the bottom even if footer varies.
@@ -7488,6 +7739,17 @@ enum ReaderFormatter {
                 continue
             }
 
+            // Narrow panes wrap long options.
+            if let last = options.last, leadingSpaces(raw) >= 4 {
+                options[options.count - 1] = ReaderInteractiveOption(
+                    id: last.id, index: last.index,
+                    label: last.detail == nil ? joinReflowed(last.label, trimmed) : last.label,
+                    detail: last.detail.map { joinReflowed($0, trimmed) },
+                    badge: last.badge, status: last.status, isSelected: last.isSelected, shortcutKey: last.shortcutKey
+                )
+                continue
+            }
+
             if dashedRuleCount == 0 {
                 if !foundTitle {
                     title = trimmed
@@ -7497,7 +7759,7 @@ enum ReaderFormatter {
                 }
             } else {
                 // After second dashed rule (`This command requires approval`, `Do you want to proceed?`)
-                if trimmed.lowercased() == "do you want to proceed?" {
+                if trimmed.lowercased().hasPrefix("do you want to ") {
                     bodyLines.append(trimmed)
                 } else if metadata.isEmpty {
                     metadata.append(ReaderKeyValue(
@@ -7514,7 +7776,9 @@ enum ReaderFormatter {
 
         guard !options.isEmpty else { return nil }
 
+        let change = ClaudeTranscriptParser.pendingChange(title: title, path: subtitle, rows: commandLines)
         let commandPreview: String? = {
+            guard change == nil else { return nil }
             let cleaned = dedent(commandLines)
                 .joined(separator: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -7541,7 +7805,7 @@ enum ReaderFormatter {
             ],
             hasCursorNavigation: true
         )
-        return (startIdx, panel)
+        return (startIdx, panel, change)
     }
 
     private static func extractClaudeSlashMenuModal(lines: [String]) -> (startIndex: Int, panel: ReaderInteractivePanel)? {
@@ -7641,7 +7905,7 @@ enum ReaderFormatter {
         return (left, right)
     }
 
-    private static func splitMultiColumns(_ text: String) -> [String] {
+    static func splitMultiColumns(_ text: String) -> [String] {
         guard let regex = try? NSRegularExpression(pattern: #"\s{2,}"#) else {
             return [text]
         }
@@ -7733,7 +7997,7 @@ enum ReaderFormatter {
         return (Double(filled) / Double(total)) * 100.0
     }
 
-    private static func parseNumberedOptionLine(_ trimmed: String) -> (isSelected: Bool, number: String, body: String)? {
+    static func parseNumberedOptionLine(_ trimmed: String) -> (isSelected: Bool, number: String, body: String)? {
         var working = trimmed
         var isSelected = false
         if working.hasPrefix("› ") || working.hasPrefix("> ") || working.hasPrefix("❯ ") {

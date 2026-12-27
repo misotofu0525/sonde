@@ -2688,7 +2688,7 @@ struct SondeTests {
         #expect(modelPanel.options[5].shortcutKey == nil)
 
         #expect(modelPanel.slider?.label == "Effort")
-        #expect(modelPanel.slider?.steps == ["Low", "Medium", "High", "Max"])
+        #expect(modelPanel.slider?.steps == ["Low", "Medium", "High", "XHigh", "Max"])
         #expect(modelPanel.slider?.selectedIndex == 1)
         #expect(modelPanel.keysForSelectingSliderStep(0) == ["left"])
         #expect(modelPanel.keysForSelectingSliderStep(1) == [])

@@ -86,6 +86,65 @@ enum ClaudeTranscriptParser {
         return (items, i)
     }
 
+    /// True for tool rows Claude prints in the assistant column without a bullet (collapsed summaries, blinking labels).
+    static func isToolRow(lines: [String], at index: Int) -> Bool {
+        parseEvent(lines: lines, at: index) != nil
+    }
+
+    /// While a dialog waits for a decision, the last row above it names the step it belongs to. Its bullet blinks and
+    /// it may have no result yet, so it is spelled out as a running tool here.
+    static func markingPendingStep(_ lines: [String]) -> [String] {
+        guard let end = lines.lastIndex(where: { !isBlank($0) }), !isResultLine(lines[end]) else { return lines }
+        var start = end
+        while start > 0, !isBlank(lines[start - 1]) { start -= 1 }
+        let isBulleted = lines[start].hasPrefix("⏺ ")
+        guard start > 0, end - start < 3, isBulleted || indent(lines[start]) == 2,
+              lines[start...end].dropFirst().allSatisfy({ indent($0) == 2 }),
+              let last = lines[end].trimmingCharacters(in: .whitespaces).last, !"。.：:！!？?，,）".contains(last) else { return lines }
+        var out = Array(lines[...end])
+        if !isBulleted { out[start] = "⏺ " + out[start].dropFirst(2) }
+        return out + ["  ⎿ "]
+    }
+
+    /// "⏺ Answered Claude's questions:" followed by "· question → answer" rows.
+    static func parseAnswers(lines: [String], startIndex: Int) -> (event: ReaderSystemEvent, nextIndex: Int)? {
+        let header = lines[startIndex].trimmingCharacters(in: .whitespaces)
+        guard header.hasPrefix("⏺ "), header.contains("Claude's questions"),
+              startIndex + 1 < lines.count, isResultLine(lines[startIndex + 1]) else { return nil }
+        let (rest, next) = collectResult(lines: lines, startIndex: startIndex + 1)
+        var answers: [String] = []
+        for row in [resultBody(lines[startIndex + 1])] + rest.map({ $0.trimmingCharacters(in: .whitespaces) }) where !row.isEmpty {
+            if row.hasPrefix("· ") {
+                answers.append("• " + row.dropFirst(2))
+            } else if let last = answers.popLast() {
+                answers.append(ReaderFormatter.joinReflowed(last, row))
+            } else {
+                answers.append(row)
+            }
+        }
+        var title = String(header.dropFirst(2))
+        if title.hasSuffix(":") { title.removeLast() }
+        return (ReaderSystemEvent(kind: .commandReceipt, title: title, detail: answers.joined(separator: "\n")), next)
+    }
+
+    /// The edit an approval dialog is asking about.
+    static func pendingChange(title: String, path: String?, rows: [String]) -> ReaderFileChange? {
+        let lower = title.lowercased()
+        guard lower.hasSuffix(" file"), let path else { return nil }
+        let isPreview = lower.hasPrefix("create") || lower.hasPrefix("write")
+        let body = rows.filter { !isBlank($0) }.map { "    " + $0 }
+        let (lines, hidden) = parseDiffRows(body, isPreview: isPreview)
+        guard !lines.isEmpty else { return nil }
+        return ReaderFileChange(
+            verb: isPreview ? "WRITE" : "EDIT",
+            path: path,
+            addedCount: isPreview ? lines.count + hidden : lines.count { $0.kind == .added },
+            removedCount: lines.count { $0.kind == .removed },
+            lines: lines,
+            hiddenLineCount: hidden
+        )
+    }
+
     /// Live spinner row ("✢ Improvising… (26m 1s · ↓ 30.1k tokens)").
     static func spinnerText(_ line: String) -> String? {
         guard let glyph = line.first, "·✢✳✶✻✽∗*".contains(glyph) else { return nil }
@@ -153,7 +212,17 @@ enum ClaudeTranscriptParser {
         }
 
         if column <= 1, trimmed.hasPrefix("⏺ ") {
-            return parseToolHeader(lines: lines, at: index, body: String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces))
+            let body = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            // Tool calls wrap to column 4, labels to column 2.
+            let isWrappedLabel = !body.contains("(") && index + 1 < lines.count && !isBlank(lines[index + 1])
+                && indent(lines[index + 1]) == 2 && !isResultLine(lines[index + 1])
+            if isWrappedLabel, let label = parseLabel(lines: lines, at: index, body: body) { return label }
+            return parseToolHeader(lines: lines, at: index, body: body) ?? parseLabel(lines: lines, at: index, body: body)
+        }
+
+        if column == 0, matches(trimmed, #"^✻ Waiting for \d+ background \w+ to finish$"#) {
+            let isOver = lines[(index + 1)...].contains { $0.hasPrefix("⏺ ") || $0.hasPrefix("❯ ") }
+            return ([.step(icon: isOver ? doneIcon : activeIcon, text: String(trimmed.dropFirst(2)))], index + 1)
         }
 
         if (1...3).contains(column), index == 0 || isBlank(lines[index - 1]) {
@@ -177,6 +246,10 @@ enum ClaudeTranscriptParser {
             }
         }
 
+        if column == 2, index == 0 || isBlank(lines[index - 1]), let label = parseLabel(lines: lines, at: index, body: trimmed) {
+            return label
+        }
+
         // Restored-context receipts arrive in stacks; a lone one stays a receipt chip.
         if isContextReceipt(line), index + 1 < lines.count, isContextReceipt(lines[index + 1]) {
             var items: [Item] = []
@@ -190,10 +263,35 @@ enum ClaudeTranscriptParser {
         return nil
     }
 
+    /// Code Mode names a running step in plain words ("⏺ Fixing add, running calc.py · 4s"). Prose never has a result
+    /// hanging directly below it or an elapsed time at its end, so either one identifies a label.
+    private static func parseLabel(lines: [String], at index: Int, body: String) -> (items: [Item], nextIndex: Int)? {
+        var next = index + 1
+        var text = body
+        while next < lines.count, next - index < 4, !isBlank(lines[next]), indent(lines[next]) == 2, !isResultLine(lines[next]) {
+            text += " " + lines[next].trimmingCharacters(in: .whitespaces)
+            next += 1
+        }
+        guard text.count <= 200, !text.hasSuffix(":"), next >= lines.count || isBlank(lines[next]) || isResultLine(lines[next]) else {
+            return nil
+        }
+        let elapsed = #" · (?:\d+[hms] ?)+$"#
+        let hasResult = next < lines.count && isResultLine(lines[next])
+        let isLive = text == "Working…" || matches(text, elapsed) || (text.hasSuffix("…") && isCollapsedSummary(text))
+        guard hasResult || isLive else { return nil }
+        let results = parseResults(lines: lines, startIndex: next, tool: nil, path: nil)
+        let label = clean(text.replacingOccurrences(of: elapsed, with: "", options: .regularExpression))
+        let isSettled = matches(label, #"^[A-Z][a-z]+ed\b"#)
+        return ([.step(icon: isSettled ? doneIcon : activeIcon, text: label)] + results.items, results.nextIndex)
+    }
+
+    private static let noticePattern =
+        #"^(?:Background (?:shell )?command|Task "|Agent ".*" (?:finished|completed|failed|stopped|was)\b)"#
+
     private static func parseToolHeader(lines: [String], at index: Int, body: String) -> (items: [Item], nextIndex: Int)? {
         var next = index + 1
         var continuation: [String] = []
-        let isNotice = matches(body, #"^(?:Background (?:shell )?command|Task ")"#)
+        let isNotice = matches(body, noticePattern)
         let wrapColumn = isNotice ? 2 : 4
         while next < lines.count, !isBlank(lines[next]), indent(lines[next]) >= wrapColumn, !isResultLine(lines[next]) {
             continuation.append(lines[next].trimmingCharacters(in: .whitespaces))
@@ -222,7 +320,7 @@ enum ClaudeTranscriptParser {
     }
 
     private static func isToolHeader(_ body: String, hasResult: Bool, isWrapped: Bool) -> Bool {
-        if matches(body, #"^(?:Background (?:shell )?command|Task ")"#) { return true }
+        if matches(body, noticePattern) { return true }
         if ReaderFormatter.isClaudeToolCallBody(body) { return true }
         if matches(body, #"^[A-Z][A-Za-z]*(?: [A-Z][A-Za-z]*)?\("#) {
             return hasResult || isWrapped || body.hasSuffix(")") || body.hasSuffix("…")
@@ -231,7 +329,7 @@ enum ClaudeTranscriptParser {
         return hasResult && matches(body, #"^[A-Z][a-z]+(?: [A-Z][a-z]+){1,2}$"#)
     }
 
-    private static let summaryVerbs = "ran|running|read|reading|searched|searching|listed|listing|called|calling|edited|editing|wrote|writing|created|creating|updated|updating|deleted|deleting|fetched|fetching|committed|committing|pushed|pushing|pulled|pulling|merged|merging|loaded|loading|recalled|recalling|saved|saving|viewed|viewing|queried|querying|stopped|stopping|did not run"
+    private static let summaryVerbs = "ran|running|read|reading|searched|searching|listed|listing|called|calling|edited|editing|wrote|writing|created|creating|updated|updating|deleted|deleting|fetched|fetching|committed|committing|pushed|pushing|pulled|pulling|merged|merging|loaded|loading|recalled|recalling|saved|saving|viewed|viewing|queried|querying|stopped|stopping|made|making|did not run"
 
     /// "Searched for 1 pattern, read 3 files, ran 1 shell command, searched memories · 1 failed"
     static func isCollapsedSummary(_ trimmed: String) -> Bool {
@@ -248,7 +346,7 @@ enum ClaudeTranscriptParser {
         guard clauses.allSatisfy({ matches($0, clausePattern) }) else { return false }
         // Counts, MCP calls and commit hashes are what separates a summary row from an English sentence.
         return clauses.contains {
-            matches($0, #"(?i)^(?:did not run|[a-z]+(?: for)?) \d+ [a-z]+(?: [a-z]+)?$"#)
+            matches($0, #"(?i)^(?:did not run|[a-z]+(?: for)?) \d+ [a-z]+(?: [a-z]+)?(?: [+−-]\d+)*$"#)
                 || matches($0, #"(?i)^call(?:ed|ing) \S+(?: \d+ times)?$"#)
                 || matches($0, #"(?i)^(?:committed|pushed|pulled|merged)\b.*\b[0-9a-f]{7,40}\b"#)
         }
@@ -331,7 +429,7 @@ enum ClaudeTranscriptParser {
         rows = rows.map { $0.count > 180 ? $0.prefix(180) + "…" : $0 }
         if elided > 0 { rows.append("… +\(elided) lines") }
         let text = rows.joined(separator: "\n")
-            .replacingOccurrences(of: #"\s*\(ctrl\+o to\s+expand\)"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s*\((?:↓ to manage[^)]*|ctrl\+o to\s+expand)\)"#, with: "", options: .regularExpression)
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
         return [.step(icon: isErrorResult(first) ? errorIcon : subResultIcon, text: text)]
     }
@@ -447,8 +545,9 @@ enum ClaudeTranscriptParser {
             }
             // Terminals trim trailing blanks, so a row one or two cells short of the wrap width broke at a space.
             let lost = wrapWidth - ReaderFormatter.tableDisplayWidth(previousRaw)
-            let pad = (1...2).contains(lost) && previousRaw.last?.isASCII == true && tail.first?.isASCII == true
-                ? String(repeating: " ", count: lost) : ""
+            // A wide character needs two cells, so one free cell before it proves nothing.
+            let blanks = lost + 1 - ReaderFormatter.tableDisplayWidth(String(tail.prefix(1)))
+            let pad = (1...2).contains(lost) ? String(repeating: " ", count: max(0, blanks)) : ""
             rows[rows.count - 1] = ReaderDiffLine(kind: last.kind, number: last.number, text: last.text + pad + tail)
         }
         while rows.last?.kind == .gap { rows.removeLast() }

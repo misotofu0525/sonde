@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 )
 
 type RPCError struct {
@@ -344,6 +345,24 @@ func (c *Client) SubscribeEvents(ctx context.Context, onEvent func(raw json.RawM
 		return err
 	}
 	return io.EOF
+}
+
+const snowHint = "/snow to turn off"
+
+// withoutSnow drops the snow Claude Code animates above its "/snow to turn off" hint. Flakes move on every frame,
+// so hashing them would make an idle start screen look busy and trigger a deep read per tick.
+func withoutSnow(text string) string {
+	hint := strings.LastIndex(text, snowHint)
+	if hint < 0 {
+		return text
+	}
+	letters := strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return r
+		}
+		return -1
+	}, text[:hint])
+	return letters + text[hint:]
 }
 
 // Checksum computes a fast compact content fingerprint matching Sonde's conditional read semantics.
