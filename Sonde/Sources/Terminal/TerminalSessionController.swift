@@ -213,7 +213,13 @@ final class TerminalSessionController {
     var displayMode: SessionDisplayMode
     private(set) var phase: TerminalConnectionPhase = .idle
     private(set) var readerText: String = ""
+    /// What is on screen. Trails `latestBlocks` while new output is flowing in.
     private(set) var readerBlocks: [ReaderBlock] = []
+    /// Everything the agent has shown so far.
+    @ObservationIgnored private var latestBlocks: [ReaderBlock] = []
+    /// New blocks waiting for their turn to appear.
+    @ObservationIgnored private var queuedBlockIDs: Set<Int> = []
+    @ObservationIgnored private var revealTask: Task<Void, Never>?
     private(set) var isLoadingReader = false
     private(set) var readerError: String?
     private(set) var consecutivePollFailures: Int = 0
@@ -232,7 +238,11 @@ final class TerminalSessionController {
     @ObservationIgnored private let caches: SondeCaches
     /// Everything known about the pane (stitched), plus the checksum of the screen it was read from.
     @ObservationIgnored private var knownRemote: (text: String, checksum: String?)?
-    private(set) var pendingOutgoingText: String?
+    private(set) var outgoing = OutgoingQueue()
+    /// Everything sent and not echoed yet; the table keeps one row for it.
+    var pendingOutgoingText: String? {
+        outgoing.isEmpty ? nil : outgoing.messages.map(\.text).joined(separator: "\n")
+    }
     private(set) var isSendingMessage = false
     private(set) var isSendingKeySequence = false
     /// Block IDs genuinely introduced at the live tail in the latest poll (cleared immediately after reveal).
@@ -332,6 +342,8 @@ final class TerminalSessionController {
     private var liveRevealClearTask: Task<Void, Never>?
     private var bannerDismissTask: Task<Void, Never>?
     private var pendingActionTask: Task<Void, Never>?
+    @ObservationIgnored private var sendTask: Task<Void, Never>?
+    @ObservationIgnored private var sendsInFlight = 0
     private var adoptTask: Task<Void, Never>?
     private var terminalIdleReapTask: Task<Void, Never>?
     private var lastBackgroundAt: Date?
@@ -397,7 +409,7 @@ final class TerminalSessionController {
         let sanitized = CachedSessionPresentation.blocks(from: entry.blocks)
         hasStrippedCachedContent = (sanitized != entry.blocks)
         readerText = entry.record.rawText
-        readerBlocks = sanitized
+        showAll(sanitized)
         readerLineWindow = max(readerLineWindow, entry.record.lineWindow)
         loadedRawLineCount = Self.rawLineCount(in: entry.record.rawText)
         lastReaderRefresh = entry.record.capturedAt
@@ -497,6 +509,7 @@ final class TerminalSessionController {
         adoptTask = nil
         pendingActionTask?.cancel()
         pendingActionTask = nil
+        finishReveal()
         clearLiveRevealState()
         bannerDismissTask?.cancel()
         bannerDismissTask = nil
@@ -531,6 +544,7 @@ final class TerminalSessionController {
         stopReaderPolling()
         pendingActionTask?.cancel()
         pendingActionTask = nil
+        finishReveal()
         clearLiveRevealState()
         Task { await caches.flush() }
     }
@@ -564,10 +578,99 @@ final class TerminalSessionController {
         if liveRevealDeadline != 0 { liveRevealDeadline = 0 }
     }
 
+    // MARK: - Paced output
+
+    private func showAll(_ blocks: [ReaderBlock]) {
+        revealTask?.cancel()
+        revealTask = nil
+        queuedBlockIDs = []
+        latestBlocks = blocks
+        readerBlocks = blocks
+    }
+
+    /// Nobody is watching any more, or something needs the user now: stop pacing.
+    private func finishReveal() {
+        guard revealTask != nil || !queuedBlockIDs.isEmpty else { return }
+        showAll(latestBlocks)
+        streamRevision &+= 1
+    }
+
+    /// Shows `blocks`, letting `inserted` ones follow each other in reading order instead of all at once.
+    private func showPaced(_ blocks: [ReaderBlock], inserted: Set<Int>, grown: Set<Int>) {
+        latestBlocks = blocks
+        let needsAnswer = blocks.contains { block in
+            switch block {
+            case .interactivePanel, .metricPanel: inserted.contains(block.id) || queuedBlockIDs.contains(block.id)
+            default: false
+            }
+        }
+        if needsAnswer || UIAccessibility.isReduceMotionEnabled {
+            showAll(blocks)
+            return
+        }
+        // The live status stays put below the text that is still flowing in; prompts are the user's own words.
+        let waiting = blocks.filter { block in
+            guard inserted.contains(block.id) || queuedBlockIDs.contains(block.id) else { return false }
+            switch block {
+            case .userPrompt: return false
+            case .statusGroup(_, let steps): return !steps.contains { $0.icon == "ellipsis.circle" }
+            default: return true
+            }
+        }
+        queuedBlockIDs = Set(waiting.map(\.id))
+        let visible = blocks.filter { !queuedBlockIDs.contains($0.id) }
+        let visibleIDs = Set(visible.map(\.id))
+        let growing = grown.intersection(visible.suffix(2).map(\.id))
+
+        insertedBlockIDs = insertedBlockIDs.union(inserted).intersection(visibleIDs)
+        if !growing.isEmpty {
+            let length = visible.last { growing.contains($0.id) }.map { ReaderRevealPace.characters(in: $0) } ?? 0
+            openRevealWindow(for: liveRevealBlockIDs.union(growing), seconds: ReaderRevealPace.duration(characters: length))
+        } else if !insertedBlockIDs.isEmpty {
+            openRevealWindow(for: liveRevealBlockIDs, seconds: 0.4)
+        }
+        readerBlocks = visible
+
+        guard revealTask == nil, !queuedBlockIDs.isEmpty else { return }
+        revealTask = Task { [weak self] in
+            while let pause = self?.revealNextBlock() {
+                try? await Task.sleep(for: .seconds(pause))
+                guard !Task.isCancelled else { return }
+            }
+            guard !Task.isCancelled else { return }
+            self?.revealTask = nil
+        }
+    }
+
+    /// Returns how long to wait before the next one, or nil when nothing is waiting.
+    private func revealNextBlock() -> TimeInterval? {
+        let waiting = latestBlocks.filter { queuedBlockIDs.contains($0.id) }
+        guard let next = waiting.first else { return nil }
+        queuedBlockIDs.remove(next.id)
+        insertedBlockIDs = [next.id]
+        openRevealWindow(for: [next.id], seconds: ReaderRevealPace.duration(characters: ReaderRevealPace.characters(in: next)))
+        readerBlocks = latestBlocks.filter { !queuedBlockIDs.contains($0.id) }
+        streamRevision &+= 1
+        return max(0.04, ReaderRevealPace.interval(for: next) * ReaderRevealPace.scale(for: waiting))
+    }
+
+    private func openRevealWindow(for ids: Set<Int>, seconds: TimeInterval) {
+        liveRevealBlockIDs = ids
+        liveRevealDeadline = max(liveRevealDeadline, CACurrentMediaTime() + seconds + 0.1)
+        scheduleLiveRevealClear()
+    }
+
+    /// Swaps sent messages for the prompts the agent now shows. Returns those prompts so they do not fade in again.
+    private func settleOutgoing(with blocks: [ReaderBlock]) -> Set<Int> {
+        guard !outgoing.isEmpty else { return [] }
+        return outgoing.settle(with: blocks, isWorking: isAgentActivelyStreaming)
+    }
+
     private func scheduleLiveRevealClear() {
         liveRevealClearTask?.cancel()
+        let wait = max(0.45, liveRevealDeadline - CACurrentMediaTime())
         liveRevealClearTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(450))
+            try? await Task.sleep(for: .seconds(wait))
             guard !Task.isCancelled else { return }
             self?.clearLiveRevealState()
         }
@@ -785,7 +888,7 @@ final class TerminalSessionController {
 
     private func syncV2ReducerToUI(isLiveDelta: Bool) {
         let now = Date()
-        let prevIDs = Set(readerBlocks.map(\.id))
+        let prevIDs = Set(latestBlocks.map(\.id))
         let nextBlocks = v2Reducer.renderBlocks()
 
         v2Usage = v2Reducer.usage
@@ -799,24 +902,16 @@ final class TerminalSessionController {
         contentState = .live
         hasCompletedInitialReaderLoad = true
 
+        let echoed = settleOutgoing(with: nextBlocks)
         if isLiveDelta && !shouldSuppressNextReveal {
-            let added = Set(nextBlocks.map(\.id)).subtracting(prevIDs)
-            insertedBlockIDs = added
-            if let lastID = nextBlocks.last?.id {
-                liveRevealBlockIDs = added.union([lastID])
-                liveRevealDeadline = CACurrentMediaTime() + 0.45
-                scheduleLiveRevealClear()
-            }
+            let added = Set(nextBlocks.map(\.id)).subtracting(prevIDs).subtracting(echoed)
+            showPaced(nextBlocks, inserted: added, grown: Set(nextBlocks.suffix(1).map(\.id)))
             streamRevision &+= 1
         } else {
             shouldSuppressNextReveal = false
             clearLiveRevealState()
+            showAll(nextBlocks)
             historyRevision &+= 1
-        }
-
-        readerBlocks = nextBlocks
-        if let pending = pendingOutgoingText, Self.blocksContainPrompt(nextBlocks, sentText: pending) {
-            pendingOutgoingText = nil
         }
 
         let plain = v2Reducer.plainTextForDetection
@@ -1273,11 +1368,10 @@ final class TerminalSessionController {
         now: Date,
         elapsedSinceLastPoll: TimeInterval
     ) async {
-        let previousBlocks = readerBlocks
+        let previousBlocks = latestBlocks
         let hasCompletedInitial = hasCompletedInitialReaderLoad
         let isReplacingCache = !hasCompletedInitial && !previousBlocks.isEmpty
         let shouldReconcile = hasCompletedInitial || isReplacingCache
-        let pendingText = pendingOutgoingText
         let identity = target.sessionIdentity
         let stateSeq = target.stateSeq
 
@@ -1287,7 +1381,6 @@ final class TerminalSessionController {
             let blocks: [ReaderBlock]
             let reconciled: ReaderReconcileResult?
             let isWorking: Bool
-            let matchedPending: Bool
             let summary: SessionPreviewSummary
         }
 
@@ -1308,17 +1401,10 @@ final class TerminalSessionController {
             let rawLines = TerminalSessionController.rawLineCount(in: raw)
             let formatted = ReaderFormatter.format(raw)
             let isWorking = TerminalSessionController.looksActivelyWorking(formatted)
-            let matchedProbe: String? = if let pendingText, TerminalSessionController.blocksContainPrompt(formatted, sentText: pendingText) {
-                TerminalSessionController.promptMatchProbe(for: pendingText)
-            } else {
-                nil
-            }
-
             let reconciled: ReaderReconcileResult? = shouldReconcile
                 ? ReaderStreamReconciler.reconcile(
                     previous: previousBlocks,
-                    next: formatted,
-                    suppressedPromptProbe: matchedProbe
+                    next: formatted
                 )
                 : nil
 
@@ -1335,7 +1421,6 @@ final class TerminalSessionController {
                 blocks: finalBlocks,
                 reconciled: reconciled,
                 isWorking: isWorking,
-                matchedPending: matchedProbe != nil,
                 summary: summary
             )
         }.value
@@ -1361,34 +1446,30 @@ final class TerminalSessionController {
         lastReaderRefresh = now
         isAgentActivelyStreaming = result.isWorking
 
+        let echoed = settleOutgoing(with: result.blocks)
         if isReplacingCache { hasCompletedInitialReaderLoad = true }
         if let reconciled = result.reconciled {
             let isBulkOrResumeCatchUp = shouldSuppressNextReveal
                 || isReplacingCache
                 || isLoadingOlderHistory
-                || elapsedSinceLastPoll > 3.5
-                || reconciled.insertedBlockIDs.count > 2
+                || elapsedSinceLastPoll > (activeEdgeSubscription == nil ? 8 : 30)
             shouldSuppressNextReveal = false
 
             if reconciled.blocks != previousBlocks {
-                if isBulkOrResumeCatchUp {
-                    clearLiveRevealState()
-                } else {
-                    let bottomTailIDs = Set(reconciled.blocks.suffix(2).map(\.id))
-                    let revealIDs = reconciled.mutatedTailBlockIDs.intersection(bottomTailIDs)
-                    let newTailIDs = reconciled.insertedBlockIDs.intersection(bottomTailIDs)
-                    insertedBlockIDs = newTailIDs
-                    liveRevealBlockIDs = revealIDs
-                    liveRevealDeadline = revealIDs.isEmpty ? 0 : CACurrentMediaTime() + 0.42
-                    if !revealIDs.isEmpty || !newTailIDs.isEmpty {
-                        scheduleLiveRevealClear()
-                    }
-                }
-
                 let topChanged = reconciled.blocks.first?.id != previousBlocks.first?.id
                     || reconciled.blocks.first?.contentKey != previousBlocks.first?.contentKey
 
-                readerBlocks = reconciled.blocks
+                if isBulkOrResumeCatchUp {
+                    clearLiveRevealState()
+                    showAll(reconciled.blocks)
+                } else {
+                    // Only the tail flows in; anything filled in further up is history.
+                    showPaced(
+                        reconciled.blocks,
+                        inserted: reconciled.insertedBlockIDs.intersection(reconciled.mutatedTailBlockIDs).subtracting(echoed),
+                        grown: reconciled.mutatedTailBlockIDs.subtracting(reconciled.insertedBlockIDs).subtracting(echoed)
+                    )
+                }
 
                 if reconciled.didAppendOrGrowTail {
                     if !isBulkOrResumeCatchUp {
@@ -1398,20 +1479,17 @@ final class TerminalSessionController {
                 } else if topChanged {
                     historyRevision &+= 1
                 }
-            } else {
+            } else if revealTask == nil {
                 clearLiveRevealState()
             }
         } else {
             hasCompletedInitialReaderLoad = true
             shouldSuppressNextReveal = false
             clearLiveRevealState()
-            readerBlocks = result.blocks
+            showAll(result.blocks)
             historyRevision &+= 1
         }
 
-        if result.matchedPending {
-            pendingOutgoingText = nil
-        }
         contentState = .live
         storeLiveContent(result.raw, checksum: checksum, window: requestedLines, at: now, precomputedSummary: result.summary)
         scheduleBackgroundDetection(for: result.raw)
@@ -1695,11 +1773,25 @@ final class TerminalSessionController {
     }
 
     private func returnToComposer(_ text: String, reason: String) {
-        if pendingOutgoingText == text {
-            pendingOutgoingText = nil
+        if let message = outgoing.messages.last(where: { $0.text == text && $0.phase == .sending }) {
+            outgoing.remove(message.id)
         }
         showTransientBanner(reason, duration: .seconds(3.5))
         onRestoreDraft?(text)
+    }
+
+    /// Sends one after another, in order. Never cancelled: a key press or leaving the screen must not lose a message.
+    private func enqueueSend(_ send: @escaping @MainActor () async -> Void) {
+        let previous = sendTask
+        sendsInFlight += 1
+        isSendingMessage = true
+        sendTask = Task { [weak self] in
+            await previous?.value
+            await send()
+            guard let self else { return }
+            self.sendsInFlight -= 1
+            self.isSendingMessage = self.sendsInFlight > 0
+        }
     }
 
     func sendComposerText(
@@ -1712,12 +1804,10 @@ final class TerminalSessionController {
 
         // Native `sonded` v2 session: send structured prompt + native image/audio attachments directly.
         if let sess = target.edgeSession {
-            pendingOutgoingText = text.isEmpty ? nil : text
-            isSendingMessage = true
-            pendingActionTask?.cancel()
-            pendingActionTask = Task { [weak self] in
+            let messageID = text.isEmpty ? nil : outgoing.append(text, over: latestBlocks)
+            finishReveal()
+            enqueueSend { [weak self] in
                 guard let self else { return }
-                defer { self.isSendingMessage = false }
                 do {
                     let edge: SondeEdgeClient
                     if let active = self.connectionManager.activeEdgeClient(for: self.target.machine.id) {
@@ -1735,32 +1825,25 @@ final class TerminalSessionController {
                     )
                     onDelivered?()
                     self.lastReaderChangeAt = Date()
-                    self.pendingOutgoingText = nil
+                    if let messageID { self.outgoing.markDelivered(messageID) }
                 } catch {
-                    if SSHErrorFormatter.isCancellation(error) { return }
                     self.returnToComposer(text, reason: "发送未完成，草稿已保留：\(SSHErrorFormatter.userMessage(for: error))")
                 }
             }
             return
         }
 
-        // In Reader mode, submit cleanly via Herdr Socket API (no PTY overhead)
-        // with immediate optimistic echo for normal prompts (skipping optimistic echo for `/slash` modals
-        // so interactive panels like `/usage`, `/mcp`, `/model` appear cleanly without a stray TX bubble).
+        // In Reader mode, submit cleanly via Herdr Socket API (no PTY overhead). A normal prompt shows up right away and
+        // stays until the agent echoes it; `/slash` commands skip that so panels like `/usage` or `/model` open cleanly.
         // In Terminal mode (including `.herdrPane` when switched to TERM), always write to the live PTY on screen.
         if let paneId = target.herdrPaneId, displayMode == .reader {
             let trimmedCommand = text.trimmingCharacters(in: .whitespacesAndNewlines)
             let isSlashCommand = trimmedCommand.hasPrefix("/") && !trimmedCommand.contains("\n")
-            if !isSlashCommand {
-                pendingOutgoingText = text
-            }
-            isSendingMessage = true
-            pendingActionTask?.cancel()
-            pendingActionTask = Task { [weak self] in
+                && !trimmedCommand.dropFirst().prefix { !$0.isWhitespace }.contains("/")
+            let messageID = isSlashCommand ? nil : outgoing.append(text, over: latestBlocks)
+            finishReveal()
+            enqueueSend { [weak self] in
                 guard let self else { return }
-                defer {
-                    self.isSendingMessage = false
-                }
                 do {
                     if self.isBlindInput {
                         _ = await self.refreshReaderOutput(showSpinner: true)
@@ -1769,7 +1852,7 @@ final class TerminalSessionController {
                             return
                         }
                         // The agent turned out to be waiting for a choice the user had not seen.
-                        guard !CachedSessionPresentation.isAwaitingChoice(self.readerBlocks) else {
+                        guard !CachedSessionPresentation.isAwaitingChoice(self.latestBlocks) else {
                             self.returnToComposer(text, reason: "Agent 正在等你选择，草稿已保留")
                             return
                         }
@@ -1787,39 +1870,17 @@ final class TerminalSessionController {
                         submit: submit
                     )
                     onDelivered?()
-                    // When Edge push is active, `sonded` pushes updates automatically at +40ms/+140ms/+380ms
-                    // — skip redundant client sleep-polling!
+                    if let messageID { self.outgoing.markDelivered(messageID) }
                     self.lastReaderChangeAt = Date()
-                    let isEdgePushing = self.activeEdgeSubscription?.client.isConnected == true
-                    if isEdgePushing {
-                        if isSlashCommand {
-                            self.shouldSuppressNextReveal = true
-                        } else if self.pendingOutgoingText == text {
-                            try? await Task.sleep(for: .milliseconds(1600))
-                            guard !Task.isCancelled else { return }
-                            if self.pendingOutgoingText == text {
-                                self.pendingOutgoingText = nil
-                            }
-                        }
-                    } else if isSlashCommand {
-                        self.shouldSuppressNextReveal = true
-                        try? await Task.sleep(for: .milliseconds(220))
-                        guard !Task.isCancelled else { return }
-                        _ = await self.refreshReaderOutput(showSpinner: false)
-                    } else {
-                        try? await Task.sleep(for: .milliseconds(420))
-                        guard !Task.isCancelled else { return }
-                        _ = await self.refreshReaderOutput(showSpinner: false)
-                        if self.pendingOutgoingText == text {
-                            try? await Task.sleep(for: .milliseconds(1600))
-                            guard !Task.isCancelled else { return }
-                            if self.pendingOutgoingText == text {
-                                self.pendingOutgoingText = nil
-                            }
+                    if isSlashCommand { self.shouldSuppressNextReveal = true }
+                    // With Edge push active, `sonded` sends the new screen by itself at +40ms/+140ms/+380ms.
+                    if self.activeEdgeSubscription?.client.isConnected != true {
+                        Task { [weak self] in
+                            try? await Task.sleep(for: .milliseconds(isSlashCommand ? 220 : 420))
+                            _ = await self?.refreshReaderOutput(showSpinner: false)
                         }
                     }
                 } catch {
-                    if SSHErrorFormatter.isCancellation(error) { return }
                     self.returnToComposer(text, reason: "发送未完成，草稿已保留：\(SSHErrorFormatter.userMessage(for: error))")
                 }
             }
@@ -2061,31 +2122,6 @@ final class TerminalSessionController {
         return false
     }
 
-    private nonisolated static func promptMatchProbe(for sentText: String) -> String {
-        let firstLine = sentText
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .split(separator: "\n", omittingEmptySubsequences: true)
-            .first
-            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-            ?? sentText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return String(firstLine.prefix(14))
-    }
-
-    private nonisolated static func blocksContainPrompt(_ blocks: [ReaderBlock], sentText: String) -> Bool {
-        let probe = promptMatchProbe(for: sentText)
-        guard !probe.isEmpty else { return true }
-        for block in blocks.suffix(8) {
-            switch block {
-            case .userPrompt(_, let text), .paragraph(_, let text):
-                if text.contains(probe) { return true }
-            default:
-                continue
-            }
-        }
-        return false
-    }
-
     private nonisolated static func runPTYLoop(
         ssh: SendableSSHClient,
         request: SSHChannelRequestEvent.PseudoTerminalRequest,
@@ -2177,9 +2213,36 @@ final class TerminalSessionController {
     }
 
     #if DEBUG
+    /// Plays recorded screens (`[[milliseconds, text], …]`) through the live pipeline; "### SENT …" acts as a sent prompt.
+    private func replayFrames(at path: String) {
+        guard let data = FileManager.default.contents(atPath: path),
+              let frames = try? JSONSerialization.jsonObject(with: data) as? [[Any]] else { return }
+        Task { [weak self] in
+            var previous: Double?
+            for frame in frames {
+                guard let self, let at = (frame.first as? NSNumber)?.doubleValue, let text = frame.last as? String else { return }
+                try? await Task.sleep(for: .milliseconds(max(0, at - (previous ?? at))))
+                previous = at
+                if text.hasPrefix("### SENT ") {
+                    self.outgoing.markDelivered(self.outgoing.append(String(text.dropFirst(9)), over: self.latestBlocks))
+                    self.finishReveal()
+                    continue
+                }
+                await self.applyFormattedPipeline(
+                    rawInput: self.knownRemote?.text ?? "", stitchNext: text, checksum: nil,
+                    receivedLines: Self.rawLineCount(in: text), requestedLines: 320, now: Date(), elapsedSinceLastPoll: 0.1
+                )
+            }
+        }
+    }
+
     private func seedDemoReaderIfNeeded() {
         guard readerBlocks.isEmpty else { return }
         let args = ProcessInfo.processInfo.arguments
+        if let index = args.firstIndex(of: "-replayFrames"), index + 1 < args.count {
+            replayFrames(at: args[index + 1])
+            return
+        }
         let fixture = args.firstIndex(of: "-readerFixture")
             .flatMap { $0 + 1 < args.count ? try? String(contentsOfFile: args[$0 + 1], encoding: .utf8) : nil }
         let sample = fixture ?? """
@@ -2227,7 +2290,7 @@ final class TerminalSessionController {
         readerText = sample
         loadedRawLineCount = Self.rawLineCount(in: sample)
         hasReachedHistoryStart = true
-        readerBlocks = ReaderFormatter.format(sample)
+        showAll(ReaderFormatter.format(sample))
         lastReaderRefresh = Date()
         historyRevision &+= 1
         detectedLinks = LinkDetector.detect(in: sample, machine: target.machine)

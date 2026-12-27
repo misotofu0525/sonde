@@ -221,6 +221,100 @@ enum ClaudeScreen {
         return out
     }
 
+    /// A table wider than the pane is cut off at the right edge, every row ending in "…". Closing its frame again lets
+    /// it parse as a table with a shortened last column instead of a pile of box characters.
+    static func closingClippedTables(_ lines: [String]) -> [String] {
+        guard lines.contains(where: { isClippedTableRule($0) }) else { return lines }
+        var isInside = false
+        var isHeader = false
+        return lines.map { line in
+            let row = trimmingEnd(line[...])
+            let start = row.first { $0 != " " }
+            if isClippedTableRule(row) {
+                isInside = true
+                isHeader = start == "┌"
+                let open = row.dropLast()
+                let corner = start == "┌" ? "┐" : (start == "├" ? "┤" : "┘")
+                return (open.last == "─" ? String(open.dropLast()) + "─" : open + "─") + corner
+            }
+            guard isInside, start == "│" else {
+                isInside = false
+                return line
+            }
+            guard row.hasSuffix("…") else { return line }
+            let open = String(row.dropLast())
+            let isLastCellBlank = open.last == " " || open.last == "│"
+            if isLastCellBlank { return isHeader ? open + " … │" : open + " │" }
+            return (open.hasSuffix("…") ? open : open + "…") + " │"
+        }
+    }
+
+    private static func isClippedTableRule(_ line: String) -> Bool {
+        line.range(of: #"^ *[┌├└][─┬┼┴]{3,}…\s*$"#, options: .regularExpression) != nil
+    }
+
+    /// Where a table would get too narrow, Claude prints one "Header: value" row per cell instead, with a short rule
+    /// between the records. Returns the table it stands for.
+    static func stackedTable(_ lines: [String], at start: Int) -> (headers: [String], rows: [[String]], next: Int)? {
+        guard lines[start].hasPrefix("  "), lines[start].contains(":") else { return nil }
+        var records: [[String]] = [[]]
+        var index = start
+        while index < lines.count, lines[index].hasPrefix("  "), !lines[index].allSatisfy(\.isWhitespace) {
+            let row = lines[index].trimmingCharacters(in: .whitespaces)
+            if isPlainRule(row) {
+                guard records.last?.isEmpty == false else { return nil }
+                records.append([])
+            } else {
+                records[records.count - 1].append(lines[index])
+            }
+            index += 1
+        }
+        if records.last?.isEmpty == true { records.removeLast() }
+        guard records.count >= 2, let first = records.first else { return nil }
+
+        func label(_ row: String) -> String? {
+            let text = row.trimmingCharacters(in: .whitespaces)
+            guard let colon = text.firstIndex(of: ":"), colon != text.startIndex else { return nil }
+            let rest = text[text.index(after: colon)...]
+            guard rest.isEmpty || rest.first == " " else { return nil }
+            let name = String(text[..<colon])
+            return ReaderFormatter.tableDisplayWidth(name) <= 40 ? name : nil
+        }
+        // A header names a row in every finished record; other colons belong to the values.
+        let finished = records.dropFirst().dropLast().isEmpty ? Array(records.dropFirst()) : Array(records.dropFirst().dropLast())
+        var headers: [String] = []
+        for name in first.compactMap(label) where !headers.contains(name) {
+            if finished.allSatisfy({ $0.contains { label($0) == name } }) { headers.append(name) }
+        }
+        guard headers.count >= 2, records.allSatisfy({ $0.first.flatMap(label) == headers[0] }) else { return nil }
+
+        let rows = records.map { record in
+            var cells = Array(repeating: "", count: headers.count)
+            var column = 0
+            for row in record {
+                let text = row.trimmingCharacters(in: .whitespaces)
+                if let name = label(row), let found = headers.firstIndex(of: name), found >= column, cells[found].isEmpty {
+                    column = found
+                    cells[found] = text.dropFirst(name.count + 1).trimmingCharacters(in: .whitespaces)
+                } else {
+                    cells[column] = cells[column].isEmpty
+                        ? text
+                        : ReaderFormatter.joinReflowed(cells[column], text)
+                }
+            }
+            return cells
+        }
+        return (headers, rows, index)
+    }
+
+    /// "How is Claude doing this session?" is a survey for whoever sits at the terminal, not part of the answer.
+    static func removingSurvey(_ lines: [String]) -> [String] {
+        guard let start = lines.lastIndex(where: { $0.contains("How is Claude doing this session?") }),
+              let first = lines[start].trimmingCharacters(in: .whitespaces).first, "●⏺H".contains(first),
+              let end = lines[start...].prefix(5).lastIndex(where: { $0.contains("Dismiss") }) else { return lines }
+        return Array(lines[..<start] + lines[(end + 1)...])
+    }
+
     private static func isOpenStatusRow(_ row: String) -> Bool {
         let opened = row.count { $0 == "(" } > row.count { $0 == ")" }
         return (row.contains("… (") && opened)

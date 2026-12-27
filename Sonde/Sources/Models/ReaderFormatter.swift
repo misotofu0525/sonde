@@ -621,7 +621,7 @@ enum ReaderFormatter {
         let (screen, sidePanel) = ClaudeScreen.separatingSidePanel(
             ClaudeScreen.flatten(stripped).components(separatedBy: "\n")
         )
-        var lines = screen
+        var lines = ClaudeScreen.closingClippedTables(ClaudeScreen.removingSurvey(screen))
 
         let claudeWidth = claudePaneWidth(lines)
         let detectedPaneWidth = claudeWidth ?? genericPaneWidth(lines)
@@ -924,6 +924,13 @@ enum ReaderFormatter {
             if let (panel, nextIndex) = parseCodexMCPPanel(lines: lines, startIndex: i) {
                 emit("metric", panel.title) { .metricPanel(id: $0, panel: panel) }
                 i = nextIndex
+                continue
+            }
+
+            // 0z. Claude's narrow-pane replacement for a table
+            if claudeWidth != nil, let table = ClaudeScreen.stackedTable(lines, at: i) {
+                emit("table", table.headers.joined(separator: "|")) { .table(id: $0, headers: table.headers, rows: table.rows) }
+                i = table.next
                 continue
             }
 

@@ -1108,7 +1108,8 @@ final class TEChatContainerViewController<
 
         let hasContent = !blocks.isEmpty || pendingOutgoingText != nil
         let scrollTokenChanged = scrollToBottomToken != previousScrollToken
-        let pendingBecameNonNil = previousPendingText == nil && pendingOutgoingText != nil
+        // Also true for a second message sent while the first one still waits for its echo.
+        let pendingBecameNonNil = (pendingOutgoingText?.count ?? 0) > (previousPendingText?.count ?? 0)
         let streamAdvancedWhilePinned = streamRevision != previousStreamRevision
             && isNearBottom
             && !tableView.isDragging
@@ -1698,7 +1699,12 @@ final class TEChatContainerViewController<
         } else {
             items.append(contentsOf: deduplicatedBlocks.map { .block($0.id) })
             if pendingOutgoingText != nil {
-                items.append(.pending)
+                // Claude prints a prompt above its live status, so waiting there means the echo lands in the same place.
+                if case .statusGroup(_, let steps)? = deduplicatedBlocks.last, steps.contains(where: { $0.icon == "ellipsis.circle" }) {
+                    items.insert(.pending, at: items.count - 1)
+                } else {
+                    items.append(.pending)
+                }
             }
         }
 

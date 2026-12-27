@@ -327,6 +327,96 @@ struct ClaudeScreenTests {
         #expect(change.addedCount == 3)
     }
 
+    @Test("Narrow-pane tables come back as tables, and the terminal survey is dropped")
+    func narrowTables() {
+        let stacked = ReaderFormatter.format("""
+        ⏺ One of these:
+
+          Chat: Codex Upgrade
+          Project: context
+          Why: it was open before the restart, so it
+            left the feed
+          ────────────────────────────────────────
+          Chat: Creation Preferences
+          Project: studio
+          Why: its pane was closed: yesterday
+
+          Both are listed.
+
+        ● How is Claude doing this session? (optional)
+          1: Bad    2: Fine   3: Good   0: Dismiss
+        """ + box())
+        #expect(stacked.count == 3)
+        guard stacked.count > 1, case .table(_, let headers, let rows) = stacked[1] else {
+            Issue.record("expected a table, got \(stacked)")
+            return
+        }
+        #expect(headers == ["Chat", "Project", "Why"])
+        #expect(rows == [
+            ["Codex Upgrade", "context", "it was open before the restart, so it left the feed"],
+            ["Creation Preferences", "studio", "its pane was closed: yesterday"],
+        ])
+
+        let clipped = ReaderFormatter.format("""
+        ⏺ Here:
+
+          ┌──────────┬──────────┬───────…
+          │   Chat   │ Project  │       …
+          ├──────────┼──────────┼───────…
+          │ Upgrade  │ context  │ it was…
+          ├──────────┼──────────┼───────…
+          │ Creation │ studio   │ closed…
+          └──────────┴──────────┴───────…
+        """ + box())
+        guard clipped.count == 2, case .table(_, let names, let cells) = clipped[1] else {
+            Issue.record("expected one table, got \(clipped)")
+            return
+        }
+        #expect(names.prefix(2) == ["Chat", "Project"])
+        #expect(cells.map { $0.first } == ["Upgrade", "Creation"])
+        #expect(cells.first?.last == "it was…")
+    }
+
+    @Test("A sent prompt stays until the agent itself shows it")
+    func outgoingQueue() {
+        let old: [ReaderBlock] = [.userPrompt(id: 1, text: "改"), .paragraph(id: 2, text: "要改的话回我「改」就行")]
+        var queue = OutgoingQueue()
+        let first = queue.append("改", over: old)
+        let second = queue.append("改", over: old)
+        queue.markDelivered(first, at: Date(timeIntervalSince1970: 0))
+
+        // The same word in older output is not an echo, however long it takes while the agent works.
+        #expect(queue.settle(with: old, isWorking: true, now: Date(timeIntervalSince1970: 600)).isEmpty)
+        #expect(queue.messages.map(\.id) == [first, second])
+
+        // One echo settles one message, also when the next screen still shows it.
+        let echoed = old + [.userPrompt(id: 3, text: "改")]
+        #expect(queue.settle(with: echoed, isWorking: true) == [3])
+        #expect(queue.settle(with: echoed, isWorking: true).isEmpty)
+        #expect(queue.messages.map(\.id) == [second])
+        #expect(queue.settle(with: echoed + [.userPrompt(id: 4, text: "改")], isWorking: true) == [4])
+        #expect(queue.isEmpty)
+
+        // Wrapped rows, reused positional IDs, and CLIs that never echo.
+        _ = queue.append("one two three", over: old)
+        #expect(queue.settle(with: old + [.userPrompt(id: 9, text: "one two\nthree")], isWorking: false) == [9])
+        _ = queue.append("改", over: old)
+        #expect(queue.settle(with: [.paragraph(id: 1, text: "x"), .userPrompt(id: 2, text: "改"), .userPrompt(id: 1, text: "改")], isWorking: false).count == 1)
+        let lost = queue.append("never shown", over: old)
+        queue.markDelivered(lost, at: Date(timeIntervalSince1970: 0))
+        #expect(queue.settle(with: old, isWorking: false, now: Date(timeIntervalSince1970: 60)).isEmpty)
+        #expect(queue.isEmpty)
+    }
+
+    @Test("A long answer flows in block by block without keeping the reader waiting")
+    func revealPace() {
+        let answer = (0..<20).map { ReaderBlock.paragraph(id: $0, text: String(repeating: "字", count: 80)) }
+        let total = answer.reduce(0) { $0 + ReaderRevealPace.interval(for: $1) } * ReaderRevealPace.scale(for: answer)
+        #expect(abs(total - ReaderRevealPace.longestBacklog) < 0.01)
+        #expect(ReaderRevealPace.scale(for: Array(answer.prefix(2))) == 1)
+        #expect(ReaderRevealPace.duration(characters: 20) < ReaderRevealPace.duration(characters: 80))
+    }
+
     @Test("Missed output leaves a gap without a frozen spinner or orphaned diff rows")
     func gap() {
         let old = "⏺ Committing the migration now.\n\n⏺ Running git add AGENTS.md\n\n✻ Symbioting… (5m 41s · ↓ 1k tokens)\n  ⎿  Tip: x" + box()

@@ -480,8 +480,8 @@ struct TerminalSessionView: View {
                         handleInlineURL(url)
                         return .handled
                     })
-                } pendingBubble: { pending in
-                    OptimisticOutgoingBubbleView(text: pending)
+                } pendingBubble: { _ in
+                    OutgoingMessagesView(messages: controller.outgoing.messages, controller: controller)
                 } terminalContent: {
                     TerminalLiveCanvasView(
                         target: target,
@@ -1252,8 +1252,10 @@ private struct TerminalSessionEmptyStateView: View {
     }
 }
 
-private struct OptimisticOutgoingBubbleView: View {
+/// The user's own prompt. A sent message and its echo share this view, so the swap between them cannot be seen.
+private struct TEPromptBubble: View {
     let text: String
+    var isSending = false
 
     var body: some View {
         HStack {
@@ -1263,11 +1265,8 @@ private struct OptimisticOutgoingBubbleView: View {
                     .fill(TE.orange)
                     .frame(width: 3.5)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        TEBreathingLED(color: TE.orange, size: 5)
-                        TESilkscreenLabel(text: "TX // TRANSMITTING…", color: TE.orange)
-                    }
+                VStack(alignment: .leading, spacing: 5) {
+                    TESilkscreenLabel(text: isSending ? "YOU // SENDING" : "YOU // PROMPT", color: TE.orange)
                     TEInlineText(text, role: .body)
                         .foregroundStyle(TE.ink)
                         .lineSpacing(4)
@@ -1279,10 +1278,46 @@ private struct OptimisticOutgoingBubbleView: View {
             .clipShape(RoundedRectangle(cornerRadius: TE.cornerPanel, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: TE.cornerPanel, style: .continuous)
-                    .strokeBorder(TE.orange.opacity(0.45), lineWidth: 0.75)
+                    .strokeBorder(TE.hairlineStrong, lineWidth: 0.75)
             )
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// Sent prompts the agent has not echoed yet, newest at the bottom.
+private struct OutgoingMessagesView: View {
+    let messages: [OutgoingMessage]
+    let controller: TerminalSessionController
+
+    var body: some View {
+        VStack(spacing: 14) {
+            ForEach(messages) { message in
+                TEPromptBubble(text: message.text, isSending: isSending(message.id))
+                    .modifier(TEOutgoingEntranceModifier())
+            }
+        }
+    }
+
+    /// Read live: delivery changes neither the text nor the height, so the table does not rebuild the row for it.
+    private func isSending(_ id: UUID) -> Bool {
+        controller.outgoing.messages.first { $0.id == id }?.phase == .sending
+    }
+}
+
+/// A sent prompt rises out of the composer.
+private struct TEOutgoingEntranceModifier: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isShown = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isShown ? 1 : 0)
+            .offset(y: isShown || reduceMotion ? 0 : 18)
+            .scaleEffect(isShown || reduceMotion ? 1 : 0.97, anchor: .bottomTrailing)
+            .onAppear {
+                TEMotion.animate(TEMotion.surface, reduceMotion: reduceMotion) { isShown = true }
+            }
     }
 }
 
@@ -2472,30 +2507,7 @@ struct ReaderBlockRow: View, Equatable {
             .padding(.top, level == 3 ? 4 : 8)
 
         case .userPrompt(_, let text):
-            HStack {
-                Spacer(minLength: 28)
-                HStack(spacing: 0) {
-                    Rectangle()
-                        .fill(TE.orange)
-                        .frame(width: 3.5)
-
-                    VStack(alignment: .leading, spacing: 5) {
-                        TESilkscreenLabel(text: "YOU // PROMPT", color: TE.orange)
-                        TEInlineText(text, role: .body)
-                            .foregroundStyle(TE.ink)
-                            .lineSpacing(4)
-                    }
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 10)
-                }
-                .background(TE.panel)
-                .clipShape(RoundedRectangle(cornerRadius: TE.cornerPanel, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: TE.cornerPanel, style: .continuous)
-                        .strokeBorder(TE.hairlineStrong, lineWidth: 0.75)
-                )
-            }
-            .padding(.vertical, 4)
+            TEPromptBubble(text: text)
 
         case .statusGroup(_, let steps):
             TECollapsibleStatusGroupView(steps: steps)
@@ -2635,7 +2647,7 @@ private struct StreamingRevealText: View {
     @State private var animDuration: TimeInterval
     @State private var isAnimating: Bool
 
-    private static let waveWidth: Double = 10.0
+    private static let waveWidth: Double = 14.0
 
     init(styled: AttributedString, baseColor: Color, animateOnAppear: Bool, allowLiveReveal: Bool) {
         self.styled = styled
@@ -2648,7 +2660,7 @@ private struct StreamingRevealText: View {
             _animStart = State(initialValue: 0)
             _animTarget = State(initialValue: Double(count))
             _animStartTime = State(initialValue: CACurrentMediaTime())
-            _animDuration = State(initialValue: Self.duration(for: count))
+            _animDuration = State(initialValue: ReaderRevealPace.duration(characters: count))
             _isAnimating = State(initialValue: true)
         } else {
             _animStart = State(initialValue: Double(count))
@@ -2690,7 +2702,7 @@ private struct StreamingRevealText: View {
                 animStart = currentPos
                 animTarget = target
                 animStartTime = now
-                animDuration = Self.duration(for: Int(ceil(target - currentPos)))
+                animDuration = ReaderRevealPace.duration(characters: Int(ceil(target - currentPos)))
                 isAnimating = true
             } else {
                 animStart = target
@@ -2735,7 +2747,8 @@ private struct StreamingRevealText: View {
     private func currentCursor(at now: TimeInterval) -> Double {
         guard animDuration > 0 else { return animTarget + Self.waveWidth }
         let t = max(0.0, min(1.0, (now - animStartTime) / animDuration))
-        let eased = 1.0 - pow(1.0 - t, 2.2)
+        // Nearly even speed, with only a soft landing: a strong ease-out dumps most of the text at once.
+        let eased = 1.0 - pow(1.0 - t, 1.4)
         return animStart + eased * ((animTarget + Self.waveWidth) - animStart)
     }
 
@@ -2773,10 +2786,6 @@ private struct StreamingRevealText: View {
         }
 
         return copy
-    }
-
-    private static func duration(for delta: Int) -> TimeInterval {
-        min(0.34, max(0.18, 0.14 + Double(delta) * 0.0045))
     }
 }
 
