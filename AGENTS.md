@@ -42,7 +42,7 @@ Read only the documents relevant to your task before editing:
 
 ## Module layout
 
-- `Sonde/Sources/App` — `SondeApp`, `ContentView` (3-channel TE hardware bar, `NavigationStack` routing, `scenePhase` reconnect, `DEBUG` demo seeding).
+- `Sonde/Sources/App` — `CollieMigration` (one-time copy of pre-rename `collie.*` files, defaults and Keychain items; needed when updating an install that keeps bundle id `com.misotofu.collie`), `SondeApp`, `ContentView` (3-channel TE hardware bar, `NavigationStack` routing, `scenePhase` reconnect, `DEBUG` demo seeding).
 - `Sonde/Sources/Design` — `TEDesign.swift` (tokens, haptics, hardware primitives, `TEInteractivePopEnabler`), `ReaderStyler.swift` (inline semantic styler + OLED code/diff highlighter), `TERowExpansion.swift` (the only row expand/collapse mechanism), `TEReaderModules.swift` (`TEReaderTableView` industrial tables, `TESubagentGroupView` multi-agent rack cards).
 - `Sonde/Sources/Models` — `MachineProfile`, `MachineStore`, `HerdrModels` (protocol v22 snapshot decoding), `EdgeSessionModels` (`sonded` v2 protocol), `StructuredSessionReducer`, `OutputDetectors` (ANSI scrubber, `LinkDetector` + Tailscale rewriting, `ImagePathDetector`), `ReaderFormatter` (TUI/Markdown table parser, subagent parser, `ReaderStreamReconciler`), `ClaudeScreen` (snow / side-panel / prompt-box cleanup before stitching and parsing), `ClaudeDialogParser` (Claude Code questions, plan approval, trust, cursor lists), `ClaudeTranscriptParser` (column-based Claude Code tool/diff/result parser), `SlashCommandCatalog` (per-CLI catalogs: `agy`, `claude`, `codex`, `grok`, `gemini`, `generic`).
 - `Sonde/Sources/Edge` — `SondeEdgeClient` (TLS 1.3 + Ed25519 + WebSocket v1/v2 + HTTP/2 file transfer), `SondeEdgeAuth`, `EdgeTCPTunnel`.
