@@ -323,6 +323,9 @@ final class TerminalSessionController {
     @ObservationIgnored private var lastEdgeRawText: (text: String, checksum: String)?
     @ObservationIgnored private var activeEdgePTY: (client: SondeEdgeClient, ptyId: String)?
     private var edgeApplyTask: Task<Void, Never>?
+    private var edgeBackfillTask: Task<Void, Never>?
+    private var backfilledText: String?
+    private var backfillCount = 0
     private var streamTask: Task<Void, Never>?
     private var readerPollTask: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
@@ -599,6 +602,8 @@ final class TerminalSessionController {
     private func stopEdgePaneSubscription() {
         edgeApplyTask?.cancel()
         edgeApplyTask = nil
+        edgeBackfillTask?.cancel()
+        edgeBackfillTask = nil
         if let sub = activeEdgeSubscription {
             sub.client.unsubscribePane(paneId: sub.paneId)
             activeEdgeSubscription = nil
@@ -901,7 +906,27 @@ final class TerminalSessionController {
         setV2Config(configId: modeOpt.id, value: next.value)
     }
 
-    private func startEdgePaneStreamIfAvailable(showSpinner: Bool, forceFullSync: Bool = false) async -> Bool {
+    /// Output that ran faster than the pushes leaves a gap. Once the agent rests, its whole history can be read again.
+    private func scheduleEdgeBackfillIfNeeded() {
+        edgeBackfillTask?.cancel()
+        edgeBackfillTask = nil
+        guard !isAgentActivelyStreaming, readerText != backfilledText,
+              readerText.contains(TranscriptStitcher.gapLine) else { return }
+        edgeBackfillTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1600))
+            guard !Task.isCancelled, let self, self.activeEdgeSubscription != nil else { return }
+            self.backfilledText = self.readerText
+            // sonded answers from its cache unless more lines are asked for than last time.
+            self.backfillCount += 1
+            _ = await self.startEdgePaneStreamIfAvailable(
+                showSpinner: false, forceFullSync: true, extraLines: self.backfillCount
+            )
+        }
+    }
+
+    private func startEdgePaneStreamIfAvailable(
+        showSpinner: Bool, forceFullSync: Bool = false, extraLines: Int = 0
+    ) async -> Bool {
         guard let paneId = target.herdrPaneId else { return false }
         let edge: SondeEdgeClient?
         if let active = connectionManager.activeEdgeClient(for: target.machine.id) {
@@ -917,7 +942,7 @@ final class TerminalSessionController {
         defer { isLoadingReader = false }
 
         let knownSum: String? = forceFullSync ? nil : lastEdgeRawText?.checksum
-        let lines = readerLineWindow
+        let lines = readerLineWindow + extraLines
         do {
             let initial = try await edge.subscribePane(
                 paneId: paneId,
@@ -1006,6 +1031,7 @@ final class TerminalSessionController {
             now: now,
             elapsedSinceLastPoll: elapsedSinceLastPoll
         )
+        scheduleEdgeBackfillIfNeeded()
     }
 
     private func adaptivePollInterval() -> Duration {

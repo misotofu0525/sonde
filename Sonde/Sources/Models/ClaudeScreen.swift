@@ -173,7 +173,8 @@ enum ClaudeScreen {
     // MARK: - Narrow panes
 
     /// Status rows ("✢ Cooking… (label · 17s", "✻ Worked for 7s · done · 1 shell still") wrap to column 0 or 2.
-    private static func joiningWrappedStatusRows(_ lines: [String]) -> [String] {
+    private static func joiningWrappedStatusRows(_ rawLines: [String]) -> [String] {
+        let lines = joiningWrappedSpinners(rawLines)
         guard let width = lines.lazy.filter({ isPlainRule($0) || ClaudeDialogParser.isOverline($0) }).map(\.count).max(), width < 110 else { return lines }
         var out: [String] = []
         for line in lines {
@@ -185,6 +186,37 @@ enum ClaudeScreen {
             } else {
                 out.append(line)
             }
+        }
+        return out
+    }
+
+    /// The spinner's parenthesis wraps as a unit, so its first row can be as short as "✻ Symbioting… (". The closing
+    /// parenthesis says where it ends.
+    private static func joiningWrappedSpinners(_ lines: [String]) -> [String] {
+        func isUnclosed(_ row: String) -> Bool { row.count { $0 == "(" } > row.count { $0 == ")" } }
+        var out: [String] = []
+        var index = 0
+        while index < lines.count {
+            var row = lines[index]
+            var next = index + 1
+            let opensHere = row.range(of: #"^[·✢✳✶✻✽∗*] \S.*… \("#, options: .regularExpression) != nil && isUnclosed(row)
+            let opensBelow = row.range(of: #"^[·✢✳✶✻✽∗*] \S+…$"#, options: .regularExpression) != nil
+                && next < lines.count && lines[next].trimmingCharacters(in: .whitespaces).hasPrefix("(")
+            if opensHere || opensBelow {
+                while next < lines.count, next - index <= 5, next == index + 1 && opensBelow || isUnclosed(row) {
+                    let part = lines[next].trimmingCharacters(in: .whitespaces)
+                    guard let first = part.first, !"⏺❯⎿─▔".contains(first), ReaderFormatter.leadingSpaces(lines[next]) <= 2 else { break }
+                    row += (row.hasSuffix("(") ? "" : " ") + part
+                    next += 1
+                }
+                if !isUnclosed(row), row.hasSuffix(")") {
+                    out.append(row)
+                    index = next
+                    continue
+                }
+            }
+            out.append(lines[index])
+            index += 1
         }
         return out
     }

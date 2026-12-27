@@ -2874,13 +2874,23 @@ private struct TECollapsibleStatusGroupView: View {
                     )
                     .fixedSize()
 
-                    Text(headlineStep?.text ?? "")
+                    let spinner = isRunning ? ClaudeTranscriptParser.spinnerHeadline(headlineStep?.text ?? "") : nil
+                    Text(spinner?.title ?? headlineStep?.text ?? "")
                         .font(TE.mono(11.5))
                         .foregroundStyle(TE.ink)
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .transaction { $0.animation = nil }
+
+                    if let spinner {
+                        Text(spinner.elapsed)
+                            .font(TE.mono(10.5))
+                            .monospacedDigit()
+                            .foregroundStyle(TE.inkMuted)
+                            .fixedSize()
+                            .transaction { $0.animation = nil }
+                    }
 
                     TEDisclosureChevron(section: Self.section)
                 }

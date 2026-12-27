@@ -25,12 +25,17 @@ enum TranscriptStitcher {
         }
         guard isWorking else { return next }
         var body = ReaderFormatter.strippingBottomChrome(old)
-        while let last = body.last, last.allSatisfy(\.isWhitespace) || ClaudeTranscriptParser.spinnerText(last) != nil {
-            body.removeLast()
+        // A frozen spinner above the gap would claim the agent is still on that step; its tips and todos go with it.
+        if let spinner = body.indices.suffix(14).last(where: { ClaudeTranscriptParser.spinnerText(body[$0]) != nil }),
+           body[(spinner + 1)...].allSatisfy({ $0.isEmpty || $0.hasPrefix("  ") }) {
+            body.removeSubrange(spinner...)
         }
+        while body.last?.isEmpty == true { body.removeLast() }
         guard !body.isEmpty else { return next }
         if body.last != gapLine { body += ["", gapLine, ""] }
-        return tail(body + new, maxLines)
+        // The screen can start inside a diff or a command's output whose header is part of what was missed.
+        let orphans = new.prefix { $0.isEmpty || $0.hasPrefix("     ") }
+        return tail(body + new.dropFirst(orphans.count), maxLines)
     }
 
     /// Position of the same run of distinctive rows in both texts, as close to the top of the new text as possible.

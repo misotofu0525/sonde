@@ -35,9 +35,11 @@ type paneWatcher struct {
 	lastRevision     uint64
 	lastReadDuration time.Duration
 	lastChangeAt     time.Time
-	subscribers      map[uint64]chan PaneUpdate
-	nudgeCh          chan struct{}
-	cancel           context.CancelFunc
+	// lastFullText is only the visible screen; rows may have scrolled past since the last history read.
+	isShallow   bool
+	subscribers map[uint64]chan PaneUpdate
+	nudgeCh     chan struct{}
+	cancel      context.CancelFunc
 }
 
 type Hub struct {
@@ -425,12 +427,21 @@ func commonPrefixBytes(a string, b string) int {
 	return i
 }
 
+const settleDelay = 1200 * time.Millisecond
+
+// needsBackfill reports that a burst ended on a visible-only read: the screen no longer changes, so nothing else
+// would trigger the history read that recovers the rows in between.
+func (w *paneWatcher) needsBackfill(now time.Time) bool {
+	return w.isShallow && now.Sub(w.lastChangeAt) >= settleDelay
+}
+
 func (h *Hub) readAndCachePane(ctx context.Context, w *paneWatcher, forceDeep bool) (PaneUpdate, error) {
 	h.mu.RLock()
 	lines := w.lines
 	prevVisibleSum := w.visibleChecksum
 	prevFullText := w.lastFullText
 	prevReadDur := w.lastReadDuration
+	backfill := w.needsBackfill(time.Now())
 	h.mu.RUnlock()
 
 	callCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
@@ -442,7 +453,7 @@ func (h *Hub) readAndCachePane(ctx context.Context, w *paneWatcher, forceDeep bo
 		return PaneUpdate{}, err
 	}
 	visSum := Checksum(withoutSnow(vis.Text))
-	if !forceDeep && visSum == prevVisibleSum && prevFullText != "" {
+	if !forceDeep && !backfill && visSum == prevVisibleSum && prevFullText != "" {
 		return PaneUpdate{
 			PaneID:   w.paneID,
 			Checksum: visSum,
@@ -458,7 +469,8 @@ func (h *Hub) readAndCachePane(ctx context.Context, w *paneWatcher, forceDeep bo
 	t0 := time.Now()
 	var fullText string
 	var rev uint64 = vis.Revision
-	if !forceDeep && prevReadDur > 250*time.Millisecond && time.Since(w.lastChangeAt) < 1200*time.Millisecond {
+	shallow := !forceDeep && prevReadDur > 250*time.Millisecond && time.Since(w.lastChangeAt) < settleDelay
+	if shallow {
 		fullText = vis.Text
 	} else {
 		deep, deepErr := h.client.PaneRead(callCtx, w.paneID, "recent_unwrapped", lines)
@@ -477,7 +489,11 @@ func (h *Hub) readAndCachePane(ctx context.Context, w *paneWatcher, forceDeep bo
 	w.visibleChecksum = visSum
 	w.lastFullText = fullText
 	w.lastRevision = rev
-	w.lastReadDuration = readDur
+	// A visible-only read says nothing about how slow a history read is.
+	if !shallow {
+		w.lastReadDuration = readDur
+	}
+	w.isShallow = shallow
 	w.lastChangeAt = time.Now()
 	h.mu.Unlock()
 

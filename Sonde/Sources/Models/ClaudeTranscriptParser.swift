@@ -145,6 +145,16 @@ enum ClaudeTranscriptParser {
         )
     }
 
+    /// "Symbioting… (Verify connection · 5m 36s · ↓ 1k tokens)" as what is going on and for how long. On one phone row
+    /// the elapsed time would otherwise be cut off, and it is what shows that the agent is still alive.
+    static func spinnerHeadline(_ text: String) -> (title: String, elapsed: String)? {
+        guard let open = text.range(of: "… ("), text.hasSuffix(")") else { return nil }
+        let parts = text[open.upperBound...].dropLast().components(separatedBy: " · ")
+        guard let index = parts.firstIndex(where: { matches($0, #"^\d+[hms](?: \d+[hms])*$"#) }) else { return nil }
+        let label = parts[..<index].joined(separator: " · ")
+        return (label.isEmpty ? text[..<open.lowerBound] + "…" : label, parts[index])
+    }
+
     /// Live spinner row ("✢ Improvising… (26m 1s · ↓ 30.1k tokens)").
     static func spinnerText(_ line: String) -> String? {
         guard let glyph = line.first, "·✢✳✶✻✽∗*".contains(glyph) else { return nil }
@@ -484,7 +494,7 @@ enum ClaudeTranscriptParser {
     /// Output whose "⏺ Tool(...)" header scrolled off: column-5 rows at the very top of the buffer.
     private static func parseOrphanResult(lines: [String], startIndex: Int) -> (items: [Item], nextIndex: Int)? {
         guard (5..<24).contains(indent(lines[startIndex])), !isResultLine(lines[startIndex]),
-              lines[startIndex...].contains(where: { $0.hasPrefix("⏺ ") || $0.hasPrefix("❯") }) else { return nil }
+              lines[startIndex...].contains(where: { $0.hasPrefix("⏺ ") || $0.hasPrefix("❯") || spinnerText($0) != nil }) else { return nil }
         let (rest, next) = collectResult(lines: lines, startIndex: startIndex)
         let body = [lines[startIndex]] + rest
 
@@ -564,7 +574,7 @@ enum ClaudeTranscriptParser {
         let afterDigits = content.dropFirst(digits.count)
         let gutter = lead + digits.count
         if afterDigits.isEmpty {
-            return (ReaderDiffLine(kind: .context, number: number, text: ""), gutter + 2)
+            return (ReaderDiffLine(kind: .context, number: number, text: ""), gutter + (isPreview ? 1 : 2))
         }
         guard afterDigits.first == " " else { return nil }
         let rest = afterDigits.dropFirst()

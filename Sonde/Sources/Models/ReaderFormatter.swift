@@ -1376,6 +1376,32 @@ enum ReaderFormatter {
         while case .divider = blocks.first { blocks.removeFirst() }
         while case .divider = blocks.last { blocks.removeLast() }
 
+        // The spinner already says so.
+        if claudeWidth != nil, case .statusGroup(let id, let steps)? = blocks.last, steps.contains(where: { $0.text.contains("… (") }),
+           steps.contains(where: { $0.text == "Working…" }) {
+            blocks[blocks.count - 1] = .statusGroup(id: id, steps: steps.filter { $0.text != "Working…" })
+        }
+
+        if claudeWidth != nil, let lastProse = blocks.lastIndex(where: {
+            switch $0 {
+            // Not a prompt: one can be queued while the step still runs.
+            case .paragraph, .bulletItem: true
+            default: false
+            }
+        }) {
+            // Once Claude has written something below a step, that step is over, whatever its last seen state was.
+            for index in blocks[..<lastProse].indices {
+                guard case .statusGroup(let id, let steps) = blocks[index], steps.contains(where: { $0.icon == "ellipsis.circle" }) else { continue }
+                let settled = steps.compactMap { step -> ReaderStatusStep? in
+                    guard step.icon == "ellipsis.circle" else { return step }
+                    if step.text == "Working…" || step.text.contains("… (") { return nil }
+                    return ReaderStatusStep(id: step.id, icon: "circle.fill", text: step.text)
+                }
+                blocks[index] = .statusGroup(id: id, steps: settled)
+            }
+            blocks.removeAll { if case .statusGroup(_, let steps) = $0 { steps.isEmpty } else { false } }
+        }
+
         if !roster.isEmpty {
             let id = stableID(kind: "subagent", content: "claude-roster")
             // The spinner stays last: it is what tells the poller that the agent is working.
@@ -3549,7 +3575,9 @@ enum ReaderFormatter {
         if let lastToken = lhs.split(whereSeparator: \.isWhitespace).last,
            (lastToken.contains("/") || lastToken.contains("://")),
            let firstToken = rhs.split(whereSeparator: \.isWhitespace).first,
-           (firstToken.contains("/") || firstToken.contains(".") || lastToken.hasSuffix("-")) {
+           (firstToken.contains("/") || firstToken.contains(".") || lastToken.hasSuffix("-")),
+           // "a.jpg" + "/tmp/b.jpg" are two paths.
+           !(firstToken.hasPrefix("/") && lastToken.range(of: #"\.[A-Za-z0-9]{2,5}$"#, options: .regularExpression) != nil) {
             return lhs + rhs
         }
 

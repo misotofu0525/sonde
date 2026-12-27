@@ -3,6 +3,7 @@ package herdr
 import (
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -66,5 +67,20 @@ func TestChecksumIgnoresSnow(t *testing.T) {
 	}
 	if withoutSnow("⏺ a *b*\n") != "⏺ a *b*\n" {
 		t.Fatal("screens without the snow hint must stay untouched")
+	}
+}
+
+func TestVisibleOnlyReadIsBackfilledOnceTheScreenSettles(t *testing.T) {
+	now := time.Now()
+	w := &paneWatcher{isShallow: true, lastChangeAt: now.Add(-100 * time.Millisecond)}
+	if w.needsBackfill(now) {
+		t.Fatal("must not read history while output is still streaming")
+	}
+	if !w.needsBackfill(now.Add(2 * time.Second)) {
+		t.Fatal("a settled screen must get its history read")
+	}
+	w.isShallow = false
+	if w.needsBackfill(now.Add(2 * time.Second)) {
+		t.Fatal("a complete read must not be repeated")
 	}
 }

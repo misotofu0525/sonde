@@ -278,6 +278,91 @@ struct ClaudeScreenTests {
         #expect(blocks.contains { if case .statusGroup = $0 { true } else { false } })
     }
 
+    @Test("A spinner wrapped inside its parenthesis is one status step")
+    func wrappedSpinner() {
+        let blocks = ReaderFormatter.format("""
+        ⏺ Everything is copied, committing now.
+
+          Working…
+
+        ✻ Symbioting… (
+        Verify live phone connection, commit migration · 5m 36s
+        · ↓ 10.6k tokens)
+          ⎿  Tip: ctrl+v to paste images
+
+        """ + box())
+        guard blocks.count == 2, case .statusGroup(_, let steps)? = blocks.last else {
+            Issue.record("expected prose and status, got \(blocks)")
+            return
+        }
+        #expect(steps.first?.text == "Symbioting… (Verify live phone connection, commit migration · 5m 36s · ↓ 10.6k tokens)")
+        #expect(!steps.contains { $0.text == "Working…" })
+    }
+
+    @Test("The collapsed status row keeps the elapsed time")
+    func spinnerHeadline() throws {
+        let named = try #require(ClaudeTranscriptParser.spinnerHeadline("Symbioting… (Verify connection · 5m 36s · ↓ 1k tokens)"))
+        #expect(named.title == "Verify connection" && named.elapsed == "5m 36s")
+        let plain = try #require(ClaudeTranscriptParser.spinnerHeadline("Cooking… (47s · ↓ 1k tokens)"))
+        #expect(plain.title == "Cooking…" && plain.elapsed == "47s")
+        #expect(ClaudeTranscriptParser.spinnerHeadline("Cooking…") == nil)
+    }
+
+    @Test("A screen that starts inside a wrapped diff row is still a diff while the agent works")
+    func orphanDiff() {
+        let blocks = ReaderFormatter.format("""
+                  +tail of a wrapped row
+              330 +    }
+              331 +
+              332 +    func answers() {
+
+          Running the tests
+
+        ✻ Cooking… (47s · ↓ 1k tokens)
+        """ + box())
+        guard case .fileChange(_, let change)? = blocks.first else {
+            Issue.record("expected a diff, got \(blocks)")
+            return
+        }
+        #expect(change.addedCount == 3)
+    }
+
+    @Test("Missed output leaves a gap without a frozen spinner or orphaned diff rows")
+    func gap() {
+        let old = "⏺ Committing the migration now.\n\n⏺ Running git add AGENTS.md\n\n✻ Symbioting… (5m 41s · ↓ 1k tokens)\n  ⎿  Tip: x" + box()
+        let new = "        /v2 + HTTP/2 file transfer), EdgeTCPTunnel.\n\n  Made 1 scratchpad edit +7, pushed to main\n\n⏺ The new build is on your phone.\n\n✻ Worked for 5m 46s · done 10:00 AM" + box()
+        let merged = TranscriptStitcher.merge(previous: old, next: new, isWorking: true, maxLines: 500)
+        #expect(merged.contains(TranscriptStitcher.gapLine))
+        #expect(!merged.contains("Symbioting"))
+        #expect(!merged.contains("EdgeTCPTunnel"))
+        let active = ReaderFormatter.format(merged).contains { block in
+            if case .statusGroup(_, let steps) = block { steps.contains { $0.icon == "ellipsis.circle" } } else { false }
+        }
+        #expect(!active)
+    }
+
+    @Test("A blank line in a file preview keeps its own number")
+    func blankPreviewLine() {
+        let blocks = ReaderFormatter.format("""
+        ⏺ Write(a.swift)
+          ⎿  Wrote 3 lines to a.swift
+              4 @testable import Sonde
+              5
+              6 @Suite("x")
+        """ + box())
+        guard case .fileChange(_, let change)? = blocks.first else {
+            Issue.record("no change")
+            return
+        }
+        #expect(change.lines.map(\.text) == ["@testable import Sonde", "", "@Suite(\"x\")"])
+    }
+
+    @Test("Attachment paths on separate rows stay separate")
+    func attachmentPaths() {
+        #expect(ReaderFormatter.joinReflowed("/tmp/a.jpg", "/tmp/b.jpg") == "/tmp/a.jpg /tmp/b.jpg")
+        #expect(ReaderFormatter.joinReflowed("/tmp/collie/Sour", "ces/View.swift") == "/tmp/collie/Sources/View.swift")
+    }
+
     @Test("Answered questions collapse into one receipt")
     func answers() {
         let blocks = ReaderFormatter.format("""
