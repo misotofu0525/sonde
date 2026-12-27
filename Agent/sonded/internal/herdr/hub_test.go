@@ -1,6 +1,11 @@
 package herdr
 
 import (
+	"bufio"
+	"context"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -82,5 +87,49 @@ func TestVisibleOnlyReadIsBackfilledOnceTheScreenSettles(t *testing.T) {
 	w.isShallow = false
 	if w.needsBackfill(now.Add(2 * time.Second)) {
 		t.Fatal("a complete read must not be repeated")
+	}
+}
+
+func TestFailedSubscribeLeavesNoWatcherBehind(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "herdr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	socket := filepath.Join(dir, "s")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = bufio.NewReader(conn).ReadBytes('\n')
+			_, _ = conn.Write([]byte(`{"error":{"code":"pane_not_found","message":"gone"}}` + "\n"))
+			conn.Close()
+		}
+	}()
+
+	hub := NewHub(NewClient(socket, ""))
+	if _, _, _, err := hub.SubscribePane(context.Background(), "w1:p1", 320, ""); err == nil {
+		t.Fatal("subscribing to a closed pane must fail")
+	}
+	hub.mu.RLock()
+	defer hub.mu.RUnlock()
+	if len(hub.paneWatchers) != 0 {
+		t.Fatal("a failed subscription must not keep polling the pane")
+	}
+}
+
+func TestFailureBackoffIsCapped(t *testing.T) {
+	if failureBackoff(1) != 400*time.Millisecond || failureBackoff(2) != 800*time.Millisecond {
+		t.Fatal("the first retries must stay quick")
+	}
+	if failureBackoff(1000) != 5*time.Second {
+		t.Fatal("retries must settle at 5s")
 	}
 }

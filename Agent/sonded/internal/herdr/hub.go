@@ -301,7 +301,9 @@ func (h *Hub) SubscribePane(
 		initial, err := h.readAndCachePane(parentCtx, w, true)
 		go h.watchPaneLoop(wCtx, w)
 		if err != nil {
-			return subID, ch, nil, err
+			// The caller gets no subscription to cancel, so nobody else would ever stop this watcher.
+			h.UnsubscribePane(paneID, subID)
+			return 0, nil, nil, err
 		}
 		if knownChecksum != "" && knownChecksum == initial.Checksum {
 			return subID, ch, nil, nil
@@ -323,7 +325,8 @@ func (h *Hub) SubscribePane(
 	if needDeeper || cachedText == "" {
 		initial, err := h.readAndCachePane(parentCtx, w, true)
 		if err != nil {
-			return subID, ch, nil, err
+			h.UnsubscribePane(paneID, subID)
+			return 0, nil, nil, err
 		}
 		return subID, ch, &initial, nil
 	}
@@ -500,9 +503,20 @@ func (h *Hub) readAndCachePane(ctx context.Context, w *paneWatcher, forceDeep bo
 	return update, nil
 }
 
+// failureBackoff doubles from 400ms up to 5s.
+func failureBackoff(failures int) time.Duration {
+	wait := 400 * time.Millisecond
+	for i := 1; i < failures && wait < 5*time.Second; i++ {
+		wait *= 2
+	}
+	return min(wait, 5*time.Second)
+}
+
 func (h *Hub) watchPaneLoop(ctx context.Context, w *paneWatcher) {
 	// Adaptive local socket poll: 65ms while actively streaming, 180ms recently active, 400ms idle.
 	// Local Unix socket probe takes ~0.16ms and sends ZERO network bytes when unchanged.
+	failures := 0
+	lastError := ""
 	for {
 		h.mu.RLock()
 		sinceChange := time.Since(w.lastChangeAt)
@@ -517,6 +531,9 @@ func (h *Hub) watchPaneLoop(ctx context.Context, w *paneWatcher) {
 		default:
 			wait = 380 * time.Millisecond
 		}
+		if failures > 0 {
+			wait = failureBackoff(failures)
+		}
 
 		select {
 		case <-ctx.Done():
@@ -527,10 +544,17 @@ func (h *Hub) watchPaneLoop(ctx context.Context, w *paneWatcher) {
 
 		upd, err := h.readAndCachePane(ctx, w, false)
 		if err != nil {
-			if ctx.Err() == nil {
+			// Keep trying: herdr may be restarting. But a closed pane must not flood the log until the phone leaves it.
+			failures++
+			if ctx.Err() == nil && err.Error() != lastError {
+				lastError = err.Error()
 				log.Printf("pane watch %s error: %v", w.paneID, err)
 			}
 			continue
+		}
+		if failures > 0 {
+			log.Printf("pane watch %s recovered after %d failures", w.paneID, failures)
+			failures, lastError = 0, ""
 		}
 		if upd.Mode == "unchanged" {
 			continue
