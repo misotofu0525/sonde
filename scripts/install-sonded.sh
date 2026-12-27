@@ -64,6 +64,11 @@ install_local() {
 </plist>
 EOF
     launchctl bootout "gui/$(id -u)/com.misotofu.sonded" 2>/dev/null || true
+    # bootout returns before the old process is gone, and bootstrap fails with an I/O error until it is.
+    for attempt in {1..20}; do
+      launchctl print "gui/$(id -u)/com.misotofu.sonded" >/dev/null 2>&1 || break
+      sleep 0.5
+    done
     launchctl bootstrap "gui/$(id -u)" "$PLIST"
     echo "Loaded LaunchAgent: $PLIST"
     sleep 0.5
