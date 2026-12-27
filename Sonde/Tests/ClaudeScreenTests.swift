@@ -453,6 +453,43 @@ struct ClaudeScreenTests {
         #expect(ReaderFormatter.joinReflowed("/tmp/collie/Sour", "ces/View.swift") == "/tmp/collie/Sources/View.swift")
     }
 
+    @Test("Files reloaded after compacting fold into one card, and the idle notice into its marker")
+    func restoredContext() {
+        let blocks = ReaderFormatter.format("""
+        ✻ Cooked for 18m 43s · done 10:55 AM
+          ⎿  Referenced file ../../../../private/tmp/claude-501
+             /s/330749929645/scratchpad/msg6.txt
+          ⎿  Referenced file AGENTS.md
+          ⎿  Referenced file
+             Sonde/Sources/Terminal/TEChatContainerView.swift
+          ⎿  Read Sonde/Tests/Son
+             deTests.swift (69 lines)
+
+        ∷ Compacted while idle, before the prompt cache
+          expired · turn off with "idleCompaction":
+          false in settings.json
+
+        ❯ next
+        """ + box())
+        #expect(blocks.count == 4)
+        guard blocks.count == 4, case .statusGroup(_, let steps) = blocks[1], case .systemEvent(_, let event) = blocks[2] else {
+            Issue.record("unexpected blocks: \(blocks)")
+            return
+        }
+        #expect(steps.map(\.text) == [
+            "Restored context · 4 items", "Referenced …/scratchpad/msg6.txt", "Referenced AGENTS.md",
+            "Referenced …/Terminal/TEChatContainerView.swift", "Read Sonde/Tests/SondeTests.swift (69 lines)",
+        ])
+        #expect(event.kind == .compacted)
+
+        let single = ReaderFormatter.format("⏺ Done.\n\n  ⎿  Referenced file\n     Sonde/A.swift" + box())
+        guard case .systemEvent(_, let receipt)? = single.last else {
+            Issue.record("no receipt: \(single)")
+            return
+        }
+        #expect(receipt.title == "Referenced Sonde/A.swift")
+    }
+
     @Test("Answered questions collapse into one receipt")
     func answers() {
         let blocks = ReaderFormatter.format("""

@@ -794,10 +794,16 @@ enum ReaderFormatter {
                 i = recap.nextIndex
                 continue
             }
-            if trimmed.hasPrefix("✻ Conversation compacted") || trimmed.hasPrefix("⏺ Compacted while idle") {
+            // The glyph differs between versions, and the settings hint after it wraps on narrow panes.
+            if trimmed.hasPrefix("✻ Conversation compacted")
+                || (leadingSpaces(line) == 0 && trimmed.range(of: #"^\S Compacted while idle\b"#, options: .regularExpression) != nil) {
                 let event = ReaderSystemEvent(kind: .compacted, title: "Conversation compacted", detail: nil)
                 emit("event:compacted", event.title) { .systemEvent(id: $0, event: event) }
                 i += 1
+                while i < lines.count, leadingSpaces(lines[i]) == 2, !lines[i].allSatisfy(\.isWhitespace),
+                      !isStructuralBoundary(lines[i].trimmingCharacters(in: .whitespaces)) {
+                    i += 1
+                }
                 continue
             }
             if trimmed.hasPrefix("▎") {
@@ -858,6 +864,13 @@ enum ReaderFormatter {
             if let (event, nextIndex) = parseClaudeCompactedReceipt(lines: lines, startIndex: i) {
                 emit("event:compacted", event.title) { .systemEvent(id: $0, event: event) }
                 i = nextIndex
+                continue
+            }
+
+            if let receipt = ClaudeTranscriptParser.contextReceipt(lines: lines, at: i) {
+                let event = ReaderSystemEvent(kind: .commandReceipt, title: receipt.text, detail: nil)
+                emit("event:commandReceipt", event.title) { .systemEvent(id: $0, event: event) }
+                i = receipt.nextIndex
                 continue
             }
 

@@ -261,16 +261,15 @@ enum ClaudeTranscriptParser {
         }
 
         // Restored-context receipts arrive in stacks; a lone one stays a receipt chip.
-        if isContextReceipt(line), index + 1 < lines.count, isContextReceipt(lines[index + 1]) {
-            var items: [Item] = []
-            var i = index
-            while i < lines.count, isContextReceipt(lines[i]) {
-                items.append(.step(icon: doneIcon, text: clean(resultBody(lines[i]))))
-                i += 1
-            }
-            return (items, i)
+        var receipts: [String] = []
+        var end = index
+        while end < lines.count, let receipt = contextReceipt(lines: lines, at: end) {
+            receipts.append(receipt.text)
+            end = receipt.nextIndex
         }
-        return nil
+        guard receipts.count > 1 else { return nil }
+        return ([.step(icon: doneIcon, text: "Restored context · \(receipts.count) items")]
+            + receipts.map { .step(icon: subResultIcon, text: $0) }, end)
     }
 
     /// Code Mode names a running step in plain words ("⏺ Fixing add, running calc.py · 4s"). Prose never has a result
@@ -453,8 +452,36 @@ enum ClaudeTranscriptParser {
         matches(text, #"^(?:Error\b|ShellError\b|Interrupted\b|Blocked by\b|Exit code [1-9]|Failed\b)"#)
     }
 
-    private static func isContextReceipt(_ line: String) -> Bool {
-        isResultLine(line) && matches(resultBody(line), #"^(?:Read \S+ \(\d+ lines?\)|Referenced file |Listed directory |Skills restored )"#)
+    /// What Claude reloads after compacting ("⎿  Referenced file ../../a.swift"). Narrow panes break the path anywhere,
+    /// so the rows are glued back together before the receipt is read.
+    static func contextReceipt(lines: [String], at index: Int) -> (text: String, nextIndex: Int)? {
+        guard isResultLine(lines[index]) else { return nil }
+        let first = resultBody(lines[index])
+        guard let verb = ["Referenced file", "Listed directory", "Skills restored", "Read"].first(where: {
+            first == $0 || first.hasPrefix($0 + " ")
+        }) else { return nil }
+        let (rest, next) = collectResult(lines: lines, startIndex: index)
+        let rows = ([String(first.dropFirst(verb.count))] + rest).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard !rows.isEmpty, rows.count <= 8 else { return nil }
+
+        switch verb {
+        case "Skills restored":
+            return ("\(verb) \(rows.joined(separator: " "))", next)
+        case "Read":
+            // "Read 42 lines" and other plain results are not receipts.
+            let glued = rows.joined()
+            guard let path = capture(glued, #"^(\S+?) ?\(\d+ ?lines?\)$"#), let count = capture(glued, #"\((\d+) ?lines?\)$"#) else { return nil }
+            return ("Read \(shortPath(path)) (\(count) \(count == "1" ? "line" : "lines"))", next)
+        default:
+            return ("\(verb == "Referenced file" ? "Referenced" : "Listed") \(shortPath(rows.joined()))", next)
+        }
+    }
+
+    /// A phone row fits the end of a path, which is also the part that tells files apart.
+    private static func shortPath(_ path: String) -> String {
+        let parts = path.split(separator: "/")
+        guard path.count > 32, parts.count > 2 else { return path }
+        return "…/" + parts.suffix(2).joined(separator: "/")
     }
 
     // MARK: - Diffs
